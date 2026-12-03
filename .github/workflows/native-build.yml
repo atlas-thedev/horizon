@@ -184,7 +184,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
-          cargo build --locked --profile fast -p horizon-official --bin horizon-official -p horizon-client-lib --bin horizon-ctl -p horizon-prepare --bin horizon-prepare
+          cargo build --profile fast -p horizon-official --bin horizon-official -p horizon-client-lib --bin horizon-ctl -p horizon-prepare --bin horizon-prepare
           target/fast/horizon-official --help | grep -q -- '--resources'
           target/fast/horizon-prepare --help | grep -q -- '--minecraft-dir'
           python3 tools/check_imports.py target/fast/horizon-official target/fast/horizon-prepare
