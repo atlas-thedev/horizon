@@ -20,14 +20,19 @@ on:
         description: Suffix for a new release of the selected Nightly
         type: string
         default: ''
+      platform:
+        description: Build the Windows release or its Linux archive
+        type: choice
+        options: [windows, linux]
+        default: windows
 permissions:
   contents: write
 concurrency:
-  group: native-build
+  group: native-build-${{ inputs.platform || 'windows' }}
   cancel-in-progress: false
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: ${{ inputs.platform == 'linux' && 'ubuntu-22.04' || 'windows-latest' }}
     timeout-minutes: 120
     defaults:
       run:
@@ -82,7 +87,7 @@ jobs:
           if [ "${{ steps.up.outputs.available }}" != "true" ]; then
             echo "build=false" >> "$GITHUB_OUTPUT"
             echo "Upstream Nightly unavailable; skipping."
-          elif [ "${{ inputs.force }}" != "true" ] && gh release view "${{ steps.up.outputs.tag }}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+          elif [ "$RUNNER_OS" == "Windows" ] && [ "${{ inputs.force }}" != "true" ] && gh release view "${{ steps.up.outputs.tag }}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "build=false" >> "$GITHUB_OUTPUT"
             echo "${{ steps.up.outputs.tag }} already exists"
           else
@@ -122,8 +127,8 @@ jobs:
         with:
           workspaces: src
           shared-key: native
-      - name: Build the client
-        if: steps.need.outputs.build == 'true'
+      - name: Build the Windows client
+        if: steps.need.outputs.build == 'true' && runner.os == 'Windows'
         working-directory: src
         env:
           RUSTFLAGS: -C target-feature=+crt-static
@@ -138,14 +143,14 @@ jobs:
           echo "NATIVE_BIN=$BIN" >> "$GITHUB_ENV"
           cargo build --release -p "$BIN" -p horizon-client-lib --bin "$BIN" -p horizon-prepare --bin horizon-prepare
       - name: Check it starts and has no foreign DLLs
-        if: steps.need.outputs.build == 'true'
+        if: steps.need.outputs.build == 'true' && runner.os == 'Windows'
         working-directory: src
         run: |
           target/release/$NATIVE_BIN.exe --help | grep -q -- '--resources'
           target/release/horizon-prepare.exe --help | grep -q -- '--minecraft-dir'
           python tools/check_imports.py target/release/$NATIVE_BIN.exe target/release/horizon-prepare.exe
-      - name: Publish
-        if: steps.need.outputs.build == 'true'
+      - name: Publish the Windows engine
+        if: steps.need.outputs.build == 'true' && runner.os == 'Windows'
         run: |
           rm -rf dist
           mkdir -p dist/horizon-windows-x64/crates
@@ -169,3 +174,32 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" $CHANNEL \
             --title "Native engine for ${{ steps.up.outputs.name }}" \
             --notes "Standalone Native Rust Edition bundle & client built from ${{ steps.up.outputs.name }} (MIT, see NATIVE.md)."
+      - name: Build the Linux engine
+        if: steps.need.outputs.build == 'true' && runner.os == 'Linux'
+        working-directory: src
+        env:
+          HORIZON_VERSION: nightly-${{ steps.up.outputs.date }}
+          HORIZON_NIGHTLY: ${{ steps.up.outputs.date }} ${{ steps.up.outputs.short }}
+          CARGO_PROFILE_FAST_INCREMENTAL: 'false'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+          cargo build --locked --profile fast -p horizon-official --bin horizon-official -p horizon-client-lib --bin horizon-ctl -p horizon-prepare --bin horizon-prepare
+          target/fast/horizon-official --help | grep -q -- '--resources'
+          target/fast/horizon-prepare --help | grep -q -- '--minecraft-dir'
+          python3 tools/check_imports.py target/fast/horizon-official target/fast/horizon-prepare
+          package=../dist/horizon-linux-x86_64
+          mkdir -p "$package/crates"
+          git archive --format=tar HEAD tools mods/horizon/src/test/java research-lock.json LICENSE LICENSES | tar -x -C "$package"
+          cp -R crates/horizon-prepare "$package/crates/horizon-prepare"
+          install -s target/fast/horizon-official "$package/horizon-client"
+          install -s target/fast/horizon-prepare target/fast/horizon-ctl "$package/"
+          if [ -f packaging/PLAY.txt ]; then cp packaging/PLAY.txt "$package/PLAY.txt"; fi
+          tar -C ../dist -czf ../dist/horizon-linux-x86_64.tar.gz horizon-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        if: steps.need.outputs.build == 'true' && runner.os == 'Linux'
+        with:
+          name: horizon-linux-x86_64
+          path: dist/horizon-linux-x86_64.tar.gz
+          compression-level: 0
+          if-no-files-found: error
