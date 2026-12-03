@@ -79,14 +79,13 @@ fn skin_of(name: &str, native_signed: bool) -> (Option<Arc<Image>>, Option<bool>
                 .and_then(|a| a.model)
                 .map(|m| m.eq_ignore_ascii_case("slim"))
         });
+        let base = if base.is_empty() { wardrobe::base() } else { base };
         if let Some(hash) = hash {
-            let base = if base.is_empty() { wardrobe::base() } else { base };
             if let Some(img) = skin_reference(&base, &hash) {
                 return (Some(img), slim);
             }
         }
         if let Some(hash) = relay::snapshot().me_skin {
-            let base = if base.is_empty() { wardrobe::base() } else { base };
             if let Some(img) = skin_reference(&base, &hash) {
                 return (Some(img), slim);
             }
