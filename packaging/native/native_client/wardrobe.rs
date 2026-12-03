@@ -10,8 +10,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// (no glasses: the store stopped selling them on 2026-11-14)
-pub const SLOTS: [&str; 7] = ["capes", "hats", "back", "shoes", "hand", "auras", "balloons"];
-pub const SLOT_NAMES: [&str; 7] = ["Capes", "Hats", "Backs", "Shoes", "Hand Items", "Auras", "Balloons"];
+pub const SLOTS: [&str; 6] = ["capes", "hats", "back", "shoes", "hand", "auras"];
+pub const SLOT_NAMES: [&str; 6] = ["Capes", "Hats", "Backs", "Shoes", "Hand Items", "Auras"];
 const BACK: &str = "back";
 const CAPES: &str = "capes";
 
@@ -33,12 +33,7 @@ pub struct Item {
     pub partner_name: Option<String>,
     pub partner_logo: Option<String>,
     pub partner_accent: u32,
-    /// Store metadata for "More in the Native Store" try-on & dye swatches.
-    pub paid: bool,
-    pub exclusive: bool,
     pub dyeable: bool,
-    pub price: f32,
-    pub sale_price: f32,
     pub dye_default: Option<String>,
     pub dye_colors: Vec<String>,
 }
@@ -74,31 +69,15 @@ impl Item {
         self.name.as_deref().unwrap_or(&self.id)
     }
 
-    pub fn is_free_claimable(&self) -> bool {
-        !self.paid && !self.exclusive
-    }
 
-    pub fn price_label(&self) -> String {
-        if self.exclusive {
-            "Limited".to_owned()
-        } else if !self.paid {
-            "Free".to_owned()
-        } else {
-            let p = if self.sale_price > 0.0 { self.sale_price } else { self.price };
-            format!("${p:.2}")
-        }
-    }
 }
 
-/// A saved skin from the player's Native profile history (`/v1/profiles/<name>`).
+/// A saved skin owned by the signed-in Native account.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SavedSkin {
     pub id: String,
     pub name: String,
-    pub url: String,
-    pub hash: Option<String>,
     pub model: String,
-    pub last_seen: i64,
 }
 
 impl SavedSkin {
@@ -112,6 +91,7 @@ pub fn hash_of(url: Option<&str>) -> Option<String> {
     let url = url?;
     let path = url.split('?').next().unwrap_or(url);
     let name = path.rsplit('/').next()?;
+    let name = name.strip_suffix(".json").or_else(|| name.strip_suffix(".png")).unwrap_or(name);
     (name.len() == 64 && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then(|| name.to_owned())
 }
 
@@ -137,13 +117,12 @@ pub struct Locker {
     pub dyes: HashMap<String, String>,
     /// Item (or slot) id with a request in flight.
     pub busy: Option<String>,
-    /// Saved skins from `/v1/profiles/<name>` + local disk cache.
+    /// Saved skins belonging to the signed-in Native account.
     pub saved_skins: Vec<SavedSkin>,
     pub skins_loading: bool,
-    pub active_skin_hash: Option<String>,
+    pub active_skin_id: Option<String>,
     pub skin_busy: Option<String>,
     pub skin_notice: Option<String>,
-    skins_for_user: Option<String>,
     skins_loaded_at: Option<Instant>,
     loaded_at: Option<Instant>,
     session_gen: u64,
@@ -164,10 +143,9 @@ fn locker() -> &'static Mutex<Locker> {
             busy: None,
             saved_skins: Vec::new(),
             skins_loading: false,
-            active_skin_hash: None,
+            active_skin_id: None,
             skin_busy: None,
             skin_notice: None,
-            skins_for_user: None,
             skins_loaded_at: None,
             loaded_at: None,
             session_gen: u64::MAX,
@@ -185,8 +163,7 @@ pub fn reset() {
     l.sides.clear();
     l.dyes.clear();
     l.saved_skins.clear();
-    l.active_skin_hash = None;
-    l.skins_for_user = None;
+    l.active_skin_id = None;
     l.skins_loading = false;
     l.skin_busy = None;
     l.skin_notice = None;
@@ -273,11 +250,7 @@ fn parse_item(o: &Value) -> Item {
         partner_name: partner.and_then(|p| text(p, "name")),
         partner_logo: partner.and_then(|p| text(p, "logoPng")),
         partner_accent: accent,
-        paid: o.get("paid").and_then(Value::as_bool).unwrap_or(false),
-        exclusive: o.get("exclusive").and_then(Value::as_bool).unwrap_or(false),
         dyeable: o.get("dyeable").and_then(Value::as_bool).unwrap_or(false),
-        price: o.get("price").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-        sale_price: o.get("salePrice").and_then(Value::as_f64).unwrap_or(0.0) as f32,
         dye_default: text(o, "dyeDefault"),
         dye_colors,
     }
@@ -415,14 +388,8 @@ pub fn owned_in(l: &Locker, group: &str) -> Vec<Item> {
     l.catalog.iter().filter(|i| l.owned.contains(&i.id) && i.group() == group).cloned().collect()
 }
 
-/// Unowned store items in one slot group ("More in the Native Store").
-pub fn not_owned_in(l: &Locker, group: &str) -> Vec<Item> {
-    l.catalog.iter().filter(|i| !l.owned.contains(&i.id) && i.group() == group).cloned().collect()
-}
-
-/// Total owned wearable items across all slots.
 pub fn owned_total(l: &Locker) -> usize {
-    l.catalog.iter().filter(|i| l.owned.contains(&i.id)).count()
+    l.catalog.iter().filter(|item| l.owned.contains(&item.id)).count()
 }
 
 pub fn item(l: &Locker, id: Option<&str>) -> Option<Item> {
@@ -452,47 +419,7 @@ pub fn unequip_slot(group: &str) {
     }
 }
 
-/// Claims a free unowned store item and puts it on straight away.
-pub fn claim_and_wear(i: &Item) {
-    if !i.is_free_claimable() {
-        return;
-    }
-    {
-        let mut l = lock();
-        if l.busy.is_some() {
-            return;
-        }
-        l.busy = Some(i.id.clone());
-    }
-    let id = i.id.clone();
-    let _ = std::thread::Builder::new().name("Native claim".into()).spawn(move || {
-        let _io = io_lock();
-        let api = net::api();
-        let ticket = net::ticket();
-        let res = (|| -> Result<(), HttpError> {
-            net::post_json(&format!("{api}/v1/store/claim"), ticket.as_deref(), &json!({ "itemId": id }))?;
-            lock().owned.insert(id.clone());
-            let reply = net::post_json(&format!("{api}/v1/store/equip"), ticket.as_deref(), &json!({ "itemId": id }))?;
-            let mut l = lock();
-            apply(&mut l, &reply);
-            l.error = None;
-            Ok(())
-        })();
-        if let Err(e) = res {
-            if e == HttpError::Unauthorized {
-                if let Some(t) = &ticket {
-                    net::rejected(t);
-                }
-                lock().state = State::NoAccount;
-            } else {
-                lock().error = Some("Could not add that item. Try again.".to_owned());
-            }
-        }
-        lock().busy = None;
-    });
-}
-
-/// Picks the side (`1` = left, `2` = right) for a sided cosmetic slot ("hand" or "balloons").
+/// Picks the side (`1` = left, `2` = right) for a hand item.
 pub fn set_side(slot: &str, side: i32) {
     {
         let mut l = lock();
@@ -550,167 +477,63 @@ pub fn set_dye(i: &Item, color: Option<&str>) {
     });
 }
 
-// ── Saved skins (/v1/profiles/<name> + local cache) ──────────────────────
-
-fn skins_cache_file(user: &str) -> Option<std::path::PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
-    let safe: String = user.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
-    super::game_dir().map(|d| d.join(".native").join(format!("locker-skins-{safe}.json")))
-}
+// ── Saved skins ──────────────────────────────────────────────────────
 
 fn parse_saved_skins(container: &Value) -> Vec<SavedSkin> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let Some(arr) = container.get("skins").and_then(Value::as_array) else { return out };
     for (idx, s) in arr.iter().enumerate() {
-        let Some(url) = text(s, "url").filter(|u| !u.is_empty()) else { continue };
-        let hash = text(s, "hash").or_else(|| hash_of(Some(&url)));
-        let id = text(s, "id").filter(|v| !v.is_empty()).or_else(|| hash.clone()).unwrap_or_else(|| url.clone());
+        let Some(id) = text(s, "id").filter(|id| !id.is_empty()) else { continue };
         if !seen.insert(id.clone()) {
             continue;
         }
         let name = text(s, "name").filter(|v| !v.trim().is_empty()).unwrap_or_else(|| format!("Saved skin {}", idx + 1));
         let model = text(s, "model").filter(|v| !v.is_empty()).unwrap_or_else(|| "classic".to_owned());
-        let last_seen = s.get("lastSeen").and_then(Value::as_i64).unwrap_or(0);
-        out.push(SavedSkin { id, name, url, hash, model, last_seen });
+        out.push(SavedSkin { id, name, model });
     }
     out
 }
 
-fn save_skins_to_disk(user: &str, list: &[SavedSkin], active_hash: Option<&str>) {
-    let Some(file) = skins_cache_file(user) else { return };
-    let arr: Vec<Value> = list
-        .iter()
-        .map(|s| json!({ "id": s.id, "name": s.name, "url": s.url, "hash": s.hash, "model": s.model, "lastSeen": s.last_seen }))
-        .collect();
-    let body = json!({ "activeHash": active_hash, "skins": arr }).to_string();
-    if let Some(parent) = file.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tmp = file.with_extension("json.tmp");
-    if std::fs::write(&tmp, body).is_ok() {
-        let _ = std::fs::rename(&tmp, &file);
-    }
-}
-
-fn enc_seg(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-/// Loads saved skins from disk immediately and refreshes from `/v1/profiles/<username>` in the background.
-pub fn refresh_skins(username: &str, force: bool) {
-    if !net::signed_in() {
-        let mut l = lock();
-        l.saved_skins.clear();
-        l.active_skin_hash = None;
-        l.skins_for_user = None;
-        l.skins_loading = false;
-        return;
-    }
-    let user = username.trim().to_owned();
-    if user.is_empty() {
-        return;
-    }
-    let gen_at_start = net::generation();
-    let mut force = force;
+/// Fetch the signed-in account's own saved skins by stable wardrobe ID.
+pub fn refresh_skins(force: bool) {
+    let generation = net::generation();
+    let Some(ticket) = net::ticket().filter(|_| net::signed_in()) else { return };
     {
         let mut l = lock();
-        if !l.skins_for_user.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(&user)) {
-            l.skins_for_user = Some(user.clone());
-            l.saved_skins.clear();
-            l.active_skin_hash = None;
-            if let Some(f) = skins_cache_file(&user)
-                && let Ok(txt) = std::fs::read_to_string(&f)
-                && let Ok(root) = serde_json::from_str::<Value>(&txt)
-            {
-                let cached = parse_saved_skins(&root);
-                if !cached.is_empty() {
-                    l.saved_skins = cached;
-                }
-                if l.active_skin_hash.is_none() {
-                    l.active_skin_hash = text(&root, "activeHash");
-                }
-            }
-            force = true;
-        }
-        let fresh = l.skins_loaded_at.is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+        let fresh = l.skins_loaded_at.is_some_and(|at| at.elapsed() < Duration::from_secs(60));
         if l.skins_loading || (!force && fresh) {
             return;
         }
         l.skins_loading = true;
     }
-    let _ = std::thread::Builder::new().name("Native skins".into()).spawn(move || {
-        let api = net::api();
-        if net::generation() != gen_at_start || !net::signed_in() {
-            lock().skins_loading = false;
+    let api = net::api();
+    let result = std::thread::Builder::new().name("Native skins".into()).spawn(move || {
+        let response = net::get_json(&format!("{api}/v1/mod/wardrobe/skins"), Some(&ticket));
+        let mut l = lock();
+        if l.session_gen != generation || net::generation() != generation {
             return;
         }
-        if let Ok(root) = net::get_json(&format!("{api}/v1/profiles/{}", enc_seg(&user)), None) {
-            if net::generation() != gen_at_start || !net::signed_in() {
-                lock().skins_loading = false;
-                return;
+        l.skins_loading = false;
+        l.skins_loaded_at = Some(Instant::now());
+        match response {
+            Ok(value) => {
+                l.saved_skins = parse_saved_skins(&value);
+                l.active_skin_id = text(&value, "currentId");
+                l.skin_notice = None;
             }
-            let prof = root.get("profile").filter(|p| p.is_object()).unwrap_or(&root);
-            let mut list = parse_saved_skins(prof);
-            let cur_from_prof = prof
-                .get("current")
-                .filter(|c| c.is_object())
-                .and_then(|c| text(c, "hash").or_else(|| hash_of(text(c, "url").as_deref())));
-            let (dir_skin, dir_slim) = {
-                let dir = horizon_client::native_skins::directory();
-                match dir.entry(&user) {
-                    Some(e) => (e.skin.clone(), e.slim),
-                    None => (None, false),
-                }
-            };
-            let cur_hash = cur_from_prof.or(dir_skin);
-            if let Some(ref ch) = cur_hash
-                && !list.iter().any(|s| s.hash.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(ch)))
-            {
-                list.insert(
-                    0,
-                    SavedSkin {
-                        id: ch.clone(),
-                        name: "Current skin".to_owned(),
-                        url: format!("{}{ch}", base()),
-                        hash: Some(ch.clone()),
-                        model: if dir_slim { "slim" } else { "classic" }.to_owned(),
-                        last_seen: 0,
-                    },
-                );
-            }
-            save_skins_to_disk(&user, &list, cur_hash.as_deref());
-            // Warm thumbnails
-            for s in list.iter().take(24) {
-                let u = match &s.hash {
-                    Some(h) => net::hash_url(&base(), h),
-                    None => s.url.clone(),
-                };
-                let _ = net::image(&u, 2 * 1024 * 1024);
-            }
-            let mut l = lock();
-            l.saved_skins = list;
-            if cur_hash.is_some() {
-                l.active_skin_hash = cur_hash;
-            }
-            l.skins_loaded_at = Some(Instant::now());
+            Err(_) => l.skin_notice = Some("Could not load saved skins".into()),
         }
-        lock().skins_loading = false;
     });
+    if result.is_err() {
+        lock().skins_loading = false;
+    }
 }
 
-/// Equips a saved skin from the Locker right column (never calls `net::rejected` on failure).
-pub fn equip_skin(skin: &SavedSkin, username: &str) {
+/// Equips a saved skin after the backend confirms the change.
+pub fn equip_skin(skin: &SavedSkin) {
+    let generation = net::generation();
+    let Some(ticket) = net::ticket().filter(|_| net::signed_in()) else { return };
     {
         let mut l = lock();
         if l.skin_busy.is_some() {
@@ -720,22 +543,26 @@ pub fn equip_skin(skin: &SavedSkin, username: &str) {
         l.skin_notice = None;
     }
     let skin = skin.clone();
-    let user = username.to_owned();
-    let _ = std::thread::Builder::new().name("Native equip skin".into()).spawn(move || {
-        let api = net::api();
-        let ticket = net::ticket();
-        if let (Some(t), Some(h)) = (ticket.as_deref(), skin.hash.as_deref()) {
-            let body = json!({ "hash": h, "url": skin.url, "model": if skin.is_slim() { "slim" } else { "default" } });
-            let _ = net::post_json(&format!("{api}/v1/skins/equip"), Some(t), &body);
-        }
+    let api = net::api();
+    let result = std::thread::Builder::new().name("Native equip skin".into()).spawn(move || {
+        let response = net::post_json(&format!("{api}/v1/skins/equip"), Some(&ticket), &json!({"id": skin.id}));
         let mut l = lock();
-        if let Some(ref h) = skin.hash {
-            l.active_skin_hash = Some(h.clone());
-            save_skins_to_disk(&user, &l.saved_skins, Some(h));
+        if l.session_gen != generation || net::generation() != generation {
+            return;
         }
-        l.skin_notice = Some(format!("Equipped {}", skin.name));
         l.skin_busy = None;
+        match response {
+            Ok(_) => {
+                l.active_skin_id = Some(skin.id);
+                l.skin_notice = Some(format!("Equipped {}", skin.name));
+            }
+            Err(HttpError::Status(_, Some(message))) => l.skin_notice = Some(message),
+            Err(_) => l.skin_notice = Some("Could not equip the skin".into()),
+        }
     });
+    if result.is_err() {
+        lock().skin_busy = None;
+    }
 }
 
 /// Puts the item on, or takes it off when it is worn.
@@ -899,10 +726,9 @@ mod tests {
             busy: None,
             saved_skins: Vec::new(),
             skins_loading: false,
-            active_skin_hash: None,
+            active_skin_id: None,
             skin_busy: None,
             skin_notice: None,
-            skins_for_user: None,
             skins_loaded_at: None,
             loaded_at: None,
             session_gen: 0,

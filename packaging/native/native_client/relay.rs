@@ -32,9 +32,11 @@ pub struct Friend {
     pub id: String,
     pub name: String,
     pub nickname: Option<String>,
+    pub name_style: Option<horizon_client::native_marks::NameStyle>,
     pub status: String,
     pub activity: String,
     pub server_address: String,
+    pub minecraft_version: Option<String>,
     pub skin: Option<String>,
     pub online: bool,
     pub unread: i32,
@@ -64,6 +66,12 @@ impl Friend {
             return if self.last_seen > 0 { format!("Last seen {}", ago(self.last_seen)) } else { "Offline".to_owned() };
         }
         if let Some(a) = nice_activity(&self.activity, &self.status) {
+            if self.server_address.is_empty()
+                && matches!(a.as_str(), "Playing Minecraft" | "Playing multiplayer")
+                && let Some(version) = &self.minecraft_version
+            {
+                return format!("Playing Minecraft {version}");
+            }
             return a;
         }
         match self.status.as_str() {
@@ -78,6 +86,22 @@ impl Friend {
             Some(n) if !n.is_empty() => n,
             _ => &self.name,
         }
+    }
+
+    pub fn profile_name(&self) -> std::borrow::Cow<'_, str> {
+        if self.nickname.is_none()
+            && let Some(style) = &self.name_style
+        {
+            return style.label(&self.name).into();
+        }
+        self.display().into()
+    }
+
+    pub fn profile_name_color(&self) -> Option<u32> {
+        if self.nickname.is_some() {
+            return None;
+        }
+        self.name_style.as_ref().and_then(|style| style.color()).map(|rgb| 0xFF000000 | rgb)
     }
 }
 
@@ -198,6 +222,8 @@ pub struct Message {
     pub media_name: Option<String>,
     /// Locally pasted picture shown while it uploads.
     pub local_key: Option<String>,
+    pub gift_title: Option<String>,
+    pub gift_note: Option<String>,
     pub reply: Option<Reply>,
     /// Reactions: (user id, emoji).
     pub reactions: Vec<(String, String)>,
@@ -556,18 +582,18 @@ fn parse_reactions(list: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-fn media_allowed(url: &str, api: &str) -> bool {
-    url.contains("/v1/social/media/")
-        || url.starts_with(api)
-        || (url.contains("giphy.com/") && (url.starts_with("https://") || url.starts_with("http://")))
-        || url.contains(".nativelaunch.net/")
-}
-
 fn parse_message(s: &Shared, m: &Value) -> Message {
     let sender = str_of(m, "senderId").unwrap_or_default();
     let deleted = bool_of(m, "isDeleted");
-    let media_url = if deleted { None } else { str_of(m, "mediaUrl") };
+    let media_url = if deleted {
+        None
+    } else {
+        m.get("mediaPath").and_then(Value::as_str)
+            .and_then(super::chat_media::relay_path).map(str::to_owned)
+            .or_else(|| str_of(m, "mediaUrl"))
+    };
     let media_name = str_of(m, "mediaName");
+    let gift = (!deleted).then(|| m.get("gift")).flatten();
     let mut content = str_of(m, "content");
     if content.as_deref().is_none_or(str::is_empty) && !deleted {
         content = Some(match &media_name {
@@ -576,7 +602,6 @@ fn parse_message(s: &Shared, m: &Value) -> Message {
             None => String::new(),
         });
     }
-    let _ = media_allowed(media_url.as_deref().unwrap_or(""), &net::api());
     let mut out = Message {
         id: str_of(m, "id").unwrap_or_default(),
         sender_name: name_of(s, &sender, str_of(m, "senderName").as_deref()),
@@ -587,6 +612,8 @@ fn parse_message(s: &Shared, m: &Value) -> Message {
         deleted,
         media_url,
         media_name,
+        gift_title: gift.and_then(|g| str_of(g, "title")),
+        gift_note: gift.and_then(|g| str_of(g, "message")),
         edited: !deleted && int_of(m, "editedAt") > 0,
         read: bool_of(m, "isRead"),
         ..Message::default()
@@ -1478,7 +1505,7 @@ pub fn profile(name: &str) -> Option<Profile> {
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
-                    .filter_map(|b| if b.is_object() { str_of(b, "name") } else { b.as_str().map(str::to_owned) })
+                    .filter_map(|b| if b.is_object() { str_of(b, "id") } else { b.as_str().map(str::to_owned) })
                     .collect();
                 let friends = match o.get("friends") {
                     Some(Value::Array(a)) => a.len() as i32,
@@ -1513,7 +1540,10 @@ pub fn gifs(query: &str) -> Result<Vec<(String, String, String)>, HttpError> {
 
 /// Uploads a picture (PNG/JPEG/GIF/WebP bytes) and posts it with a caption.
 pub fn send_image(key: &str, bytes: Vec<u8>, mime: &str, caption: &str, reply_to: Option<&Message>) {
-    if net::ticket().is_none() || bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
+    let generation = net::generation();
+    let Some(ticket) = net::ticket() else { return };
+    let api = net::api();
+    if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 || net::generation() != generation {
         return;
     }
     let text = caption.trim().to_owned();
@@ -1549,19 +1579,34 @@ pub fn send_image(key: &str, bytes: Vec<u8>, mime: &str, caption: &str, reply_to
     bump(&mut lock(), key, now_ms());
     let (key, mime) = (key.to_owned(), mime.to_owned());
     spawn(move || {
+        let post_upload = |path: &str, body: &Value| {
+            if net::generation() != generation {
+                return Err(HttpError::Other("Native account changed".into()));
+            }
+            let result = net::post_json(&format!("{}{path}", api.trim_end_matches('/')), Some(&ticket), body);
+            if matches!(result, Err(HttpError::Unauthorized)) {
+                net::rejected(&ticket);
+            }
+            result
+        };
         let data = format!("data:{mime};base64,{}", base64(&bytes));
-        let result = post("/v1/social/relay/upload", &json!({ "data": data, "name": name })).and_then(|res| {
+        let result = post_upload("/v1/social/relay/upload", &json!({ "data": data, "name": name })).and_then(|res| {
             let url = str_of(&res, "url").ok_or_else(|| HttpError::Other("no url".into()))?;
-            super::chat_media::remember(&url, &net::api(), bytes.clone());
             let mut body = json!({ "content": text, "mediaUrl": url, "mediaName": name, "mediaKind": "image", "isMedia": true });
             if let Some(id) = &reply_id {
                 body["replyTo"] = json!(id);
             }
-            post(&messages_path(&conversation(&key)), &body)
+            post_upload(&messages_path(&conversation(&key)), &body)
         });
+        if net::generation() != generation {
+            return;
+        }
         match result {
             Ok(res) => {
                 let sent = parse_message(&lock(), res.get("message").unwrap_or(&Value::Null));
+                if let Some(url) = sent.media_url.as_deref() {
+                    super::chat_media::remember(url, &temp_id, generation, &bytes);
+                }
                 replace_pending(&key, &temp_id, sent);
             }
             Err(_) => fail(&key, &temp_id),
@@ -1606,9 +1651,11 @@ fn load_friends() {
                         last_msg: int_of(f, "lastMessageAt").max(known.get(&id).copied().unwrap_or(0)),
                         name: str_of(f, "name").unwrap_or_default(),
                         nickname: str_of(f, "nickname").filter(|n| !n.is_empty()),
+                        name_style: horizon_client::native_marks::NameStyle::read(&f["plus"]),
                         status: str_of(f, "status").unwrap_or_default(),
                         activity: str_of(f, "activity").unwrap_or_default(),
                         server_address: str_of(f, "serverAddress").unwrap_or_default(),
+                        minecraft_version: str_of(f, "minecraftVersion"),
                         skin: skin_ref(str_of(f, "skin"), str_of(f, "mcUuid")),
                         online: bool_of(f, "online"),
                         unread,
@@ -1852,6 +1899,7 @@ fn handle(kind: &str, p: &Value) {
                 f.status = status;
                 f.activity = str_of(p, "activity").unwrap_or_default();
                 f.server_address = str_of(p, "serverAddress").unwrap_or_default();
+                f.minecraft_version = str_of(p, "minecraftVersion");
             }
             sort_friends(&mut s.friends);
         }
@@ -2209,9 +2257,11 @@ fn ensure_disk_loaded() {
                     id,
                     name: str_of(f, "name").unwrap_or_default(),
                     nickname: str_of(f, "nickname").filter(|n| !n.is_empty()),
+                    name_style: None,
                     status: "offline".to_owned(),
                     activity: String::new(),
                     server_address: String::new(),
+                    minecraft_version: None,
                     skin: str_of(f, "skin"),
                     online: false,
                     unread: int_of(f, "unread") as i32,
@@ -2283,6 +2333,9 @@ fn serialize_message(m: &Message) -> Value {
     if let Some(n) = &m.media_name {
         o["mediaName"] = json!(n);
     }
+    if let Some(title) = &m.gift_title {
+        o["gift"] = json!({ "title": title, "message": m.gift_note });
+    }
     if m.edited {
         o["edited"] = json!(true);
     }
@@ -2334,6 +2387,8 @@ fn deserialize_message(o: &Value) -> Option<Message> {
         media_url: str_of(o, "mediaUrl"),
         media_name: str_of(o, "mediaName"),
         local_key: None,
+        gift_title: o.get("gift").and_then(|g| str_of(g, "title")),
+        gift_note: o.get("gift").and_then(|g| str_of(g, "message")),
         reply,
         reactions,
         edited: bool_of(o, "edited"),

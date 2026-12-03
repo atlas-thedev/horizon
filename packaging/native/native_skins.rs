@@ -95,6 +95,7 @@ pub struct Entry {
     pub cosmetics: Vec<CosmeticRef>,
     /// A Native+ member.
     pub plus: bool,
+    pub name_style: Option<crate::native_marks::NameStyle>,
 }
 
 impl Entry {
@@ -108,6 +109,7 @@ impl Entry {
             && self.cape.is_none()
             && self.premium.as_ref().is_none_or(|p| p.cape.is_none())
             && self.cosmetics.is_empty()
+            && !self.plus
     }
 }
 
@@ -387,6 +389,7 @@ pub fn parse_entry(o: &serde_json::Value) -> Option<Entry> {
         premium,
         cosmetics: cosmetics(o),
         plus: flag(o, "x"),
+        name_style: flag(o, "x").then(|| crate::native_marks::NameStyle::read(&o["d"])).flatten(),
     })
 }
 
@@ -448,6 +451,7 @@ fn start() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
         crate::native_marks::set_lookup(mark_of);
+        crate::native_marks::set_style_lookup(name_style);
         let spawned = std::thread::Builder::new()
             .name("Native skins".into())
             .spawn(|| run(&api()));
@@ -455,6 +459,12 @@ fn start() {
             log::warn!("Native: skin sync unavailable: {e}");
         }
     });
+}
+
+fn name_style(name: &str, id: Option<u128>) -> Option<crate::native_marks::NameStyle> {
+    let self_name = crate::discord_presence::native_account();
+    let directory = shared().read().unwrap_or_else(|e| e.into_inner());
+    directory.owned(name, id, self_name.as_deref())?.name_style.clone()
 }
 
 /// The name marks' lookup (`native_marks`): `Some(plus)` for a Native player.

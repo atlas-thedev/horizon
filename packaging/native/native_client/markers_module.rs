@@ -922,7 +922,7 @@ impl Behaviour for Markers {
         } else {
             "Bind a Marker keybind below to ping".to_owned()
         };
-        previews::chip(c, &hint, x + w / 2.0, y + h - 30.0, theme::TEXT_SECONDARY);
+        previews::chip(c, &hint, x + w / 2.0, y + h - 30.0, theme::text_secondary());
         c.pop_clip();
         true
     }
@@ -1073,7 +1073,7 @@ fn draw_wheel(m: &ModuleState, c: &mut Canvas, cx: f32, cy: f32, selected: i32, 
     let lh = c.line_height(font::SEMIBOLD, 11.5);
     let ly = y0 + TILE + 20.0;
     c.round(cx - tw / 2.0 - 12.0, ly, tw + 24.0, 24.0, 12.0, 0xD80B0C10);
-    let col = if (0..4).contains(&selected) { Markers::color_for(m, selected as usize) } else { theme::TEXT_MUTED };
+    let col = if (0..4).contains(&selected) { Markers::color_for(m, selected as usize) } else { theme::text_muted() };
     c.text(font::SEMIBOLD, 11.5, &label, cx - tw / 2.0, ly + (24.0 - lh) / 2.0, col);
 }
 

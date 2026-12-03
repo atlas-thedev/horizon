@@ -1,5 +1,4 @@
-//! Native Voice: friend and group calls through Relay, native-mod's `xyz.nativelaunch.voice.Voice` in Rust. You
-//! are only ever heard by the people in the call you joined (there is no proximity voice).
+//! Native Voice: friend and group calls through Relay and opt-in multiplayer proximity voice.
 //!
 //! A call: `POST /v1/voice/join` hands out a seat (sid, key, the relay's address), then the audio goes over UDP
 //! ([`super::voice_net`]) through [`super::voice_audio`]. Rosters, rings and ends come on the Relay event stream
@@ -28,8 +27,7 @@ fn bump_volumes() {
     VOLUMES_GEN.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Silent this long after the link worked: take the call's seat again (the voice server restarted, or the network
-/// changed). Tried every 5 s, given up after [`GIVE_UP_MS`].
+/// Retry after this much silence from a new seat or the last pong, up to [`GIVE_UP_MS`].
 pub const LOST_MS: i64 = 5_000;
 pub const GIVE_UP_MS: i64 = 120_000;
 /// A resumed private call whose friend does not come back within this is over.
@@ -95,19 +93,39 @@ pub struct Room {
     pub since: i64,
     /// Someone else has been in this call: from then on, being the only one left means it is over (private calls).
     pub saw_others: bool,
-    resumed: bool,
     /// Resumed as the same call going on (not ringing again): no "Calling...", the friend is expected back.
     carry_on: bool,
-    resumed_at: i64,
     /// When the link was lost and not back yet, 0 while it is fine.
     lost_since: i64,
+    nearby: Option<NearbyScope>,
 }
 
 impl Room {
-    /// The last moment the link was known to work: the last pong, or when this seat was taken again.
+    /// The last pong, or when this seat was taken if it has yet to answer.
     fn alive_at(&self) -> i64 {
-        self.last_pong.max(if self.resumed { self.resumed_at } else { 0 })
+        self.last_pong.max(self.joined_at)
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct NearbyScope {
+    pub server: String,
+    pub dimension: String,
+    pub world: String,
+    pub session: u64,
+}
+
+pub(super) fn world_token(seed: i64) -> String {
+    let mut value = seed as u64;
+    let mut result = [b'0'; 13];
+    let mut i = result.len() - 1;
+    while value != 0 {
+        result[i] = b"0123456789abcdefghijklmnopqrstuvwxyz"[(value % 36) as usize];
+        value /= 36;
+        if value == 0 { break; }
+        i -= 1;
+    }
+    String::from_utf8_lossy(&result[i..]).into_owned()
 }
 
 /// Somebody is calling you: a card with accept / decline until it is answered, cancelled or times out.
@@ -134,6 +152,7 @@ pub struct Settings {
     pub out_device: String,
     pub noise: bool,
     pub echo: bool,
+    pub ringtone: bool,
 }
 
 impl Default for Settings {
@@ -149,6 +168,7 @@ impl Default for Settings {
             out_device: String::new(),
             noise: true,
             echo: true,
+            ringtone: true,
         }
     }
 }
@@ -156,6 +176,9 @@ impl Default for Settings {
 #[derive(Default)]
 struct Shared {
     call: Option<Room>,
+    nearby: Option<NearbyScope>,
+    nearby_retry_at: i64,
+    next_position: i64,
     joining: Option<String>,
     note: Option<(String, i64)>,
     live: HashMap<String, Vec<Member>>,
@@ -275,7 +298,7 @@ pub fn call_over(key: Option<&str>, members: &[Member], me: Option<&str>, saw_ot
     key.is_some_and(|k| k.starts_with("dm:")) && saw_others && !has_others(members, me)
 }
 
-/// The link worked (`alive_at` is not 0) and has been silent for [`LOST_MS`]: try again every 5 s.
+/// The current seat has been silent for [`LOST_MS`]: try again every 5 s.
 pub fn should_rejoin(alive_at: i64, now: i64, busy: bool, last_try: i64) -> bool {
     !busy && alive_at != 0 && now - alive_at > LOST_MS && now - last_try > LOST_MS
 }
@@ -362,6 +385,10 @@ pub fn call() -> Option<Room> {
 
 pub fn in_any_call() -> bool {
     lock().call.is_some()
+}
+
+pub(super) fn nearby_active() -> bool {
+    lock().call.as_ref().is_some_and(|room| room.nearby.is_some())
 }
 
 pub fn in_call(key: &str) -> bool {
@@ -505,15 +532,16 @@ pub fn wants() -> audio::Wants {
     s.incoming.retain(|_, r| t <= r.until);
     let in_call = s.call.is_some();
     let svc_active = svc::active();
-    let svc_send = svc_active && !(in_call && svc::auto_mute_in_call());
+    let nearby = s.call.as_ref().is_some_and(|r| r.nearby.is_some());
+    let svc_send = svc_active && !nearby && !(in_call && svc::auto_mute_in_call());
     let ring = !s.incoming.is_empty();
     let ring_outgoing = s.call.as_ref().is_some_and(|r| is_ring_outgoing(&r.key, r.carry_on, &r.members, me_id.as_deref(), ring));
     let st = &s.settings;
     audio::Wants {
         mic: (in_call || svc_send) && !s.muted && !s.deafened || t < s.mic_test_until,
         speakers: in_call || svc_active,
-        ring,
-        ring_outgoing,
+        ring: st.ringtone && ring,
+        ring_outgoing: st.ringtone && ring_outgoing,
         mic_device: st.mic_device.clone(),
         out_device: st.out_device.clone(),
         mic_gain: st.mic_gain,
@@ -554,26 +582,28 @@ fn ping(s: &mut Shared) {
 
 /// A packet from the relay (the socket's thread).
 fn on_packet(kind: u8, sid: u32, _seq: u32, raw: &[u8]) {
-    let audio_frame = {
-        let mut s = lock();
-        let Some(r) = s.call.as_mut().filter(|r| r.sid == sid) else { return };
-        let Some(plain) = vnet::open(raw, &r.secret, 1) else { return };
-        if kind == vnet::T_PING && plain.len() >= 8 {
-            let sent = i64::from_be_bytes(plain[..8].try_into().unwrap_or([0; 8]));
-            r.rtt = (now() - sent).clamp(0, 99_999) as i32;
-            r.last_pong = now();
-            None
-        } else if kind == vnet::T_AUDIO && plain.len() >= 9 {
-            let from = u32::from_be_bytes([plain[0], plain[1], plain[2], plain[3]]);
-            let seq = u32::from_be_bytes([plain[5], plain[6], plain[7], plain[8]]);
-            Some((from, seq, plain[4], plain[9..].to_vec()))
-        } else {
-            None
-        }
-    };
-    if let Some((from, seq, flags, opus)) = audio_frame {
-        audio::push_audio(from, seq, flags, opus);
+    let mut s = lock();
+    let Some(r) = s.call.as_mut().filter(|r| r.sid == sid) else { return };
+    let Some(plain) = vnet::open(raw, &r.secret, 1) else { return };
+    if kind == vnet::T_PING && plain.len() >= 8 {
+        let sent = i64::from_be_bytes(plain[..8].try_into().unwrap_or([0; 8]));
+        r.rtt = (now() - sent).clamp(0, 99_999) as i32;
+        r.last_pong = now();
+    } else if let Some((from, seq, flags, opus, gain)) = unpack_audio(kind, r.nearby.is_some(), &plain) {
+        audio::push_audio(from, seq, flags, opus.to_vec(), gain);
     }
+}
+
+fn unpack_audio(kind: u8, nearby: bool, plain: &[u8]) -> Option<(u32, u32, u8, &[u8], f32)> {
+    let (header, gain) = match kind {
+        vnet::T_AUDIO if !nearby => (9, 1.0),
+        vnet::T_NEAR_AUDIO if nearby => (10, f32::from(*plain.get(9)?) / 255.0),
+        _ => return None,
+    };
+    let opus = plain.get(header..)?;
+    let from = u32::from_be_bytes(plain[..4].try_into().ok()?);
+    let seq = u32::from_be_bytes(plain[5..9].try_into().ok()?);
+    Some((from, seq, plain[4], opus, gain))
 }
 
 fn keep_streams(s: &Shared) -> Vec<u32> {
@@ -583,20 +613,34 @@ fn keep_streams(s: &Shared) -> Vec<u32> {
 // ── actions ───────────────────────────────────────────────────────────────
 
 /// Takes a seat in a call (`resume`: the same call carrying on after the link dropped: no new ring).
-fn join(key: &str, resume: bool) -> Result<Room, String> {
+fn join(key: &str, resume: bool, nearby: Option<NearbyScope>) -> Result<Room, String> {
     me().ok_or("Sign in to Native to use voice.")?;
     let (muted, deafened) = {
         let s = lock();
         (s.muted, s.deafened)
     };
     let mut body = json!({ "room": key, "muted": muted, "deafened": deafened });
+    if let Some(scope) = &nearby {
+        body["server"] = json!(scope.server);
+        body["dimension"] = json!(scope.dimension);
+        body["world"] = json!(scope.world);
+    }
     if let Some(skin) = relay::me_skin().filter(|k| k.len() == 64 || k.starts_with("mj:")) {
         body["skin"] = json!(skin);
     }
     if resume {
         body["resume"] = json!(true);
     }
-    let res = post("/v1/voice/join", &body)?;
+    let res = if let Some(scope) = &nearby {
+        let ticket = super::net::ticket().ok_or("Sign in to Native to use voice.")?;
+        let api = super::net::api();
+        if super::net::generation() != scope.session {
+            return Err("The Native account changed.".into());
+        }
+        super::net::post_json(&format!("{api}/v1/voice/join"), Some(&ticket), &body).map_err(http_text)?
+    } else {
+        post("/v1/voice/join", &body)?
+    };
     let secret: [u8; 16] = str_of(&res, "key").and_then(|k| unbase64(&k)).and_then(|k| k.try_into().ok()).ok_or("Voice is unavailable right now.")?;
     let host = str_of(&res, "host").ok_or("Voice is unavailable right now.")?;
     let port = res.get("port").and_then(Value::as_u64).ok_or("Voice is unavailable right now.")? as u16;
@@ -614,10 +658,9 @@ fn join(key: &str, resume: bool) -> Result<Room, String> {
         joined_at: t,
         since: t,
         saw_others: false,
-        resumed: false,
         carry_on: false,
-        resumed_at: 0,
         lost_since: 0,
+        nearby,
     };
     let same = lock().net.as_ref().is_some_and(|n| n.same_server(&host, port));
     if !same {
@@ -648,7 +691,7 @@ fn bye(r: &Room) {
 pub fn join_call(key: &str) {
     {
         let mut s = lock();
-        if s.joining.is_some() {
+        if s.joining.as_deref().is_some_and(|key| key != "nearby") {
             return;
         }
         s.incoming.remove(key);
@@ -658,7 +701,7 @@ pub fn join_call(key: &str) {
     }
     let key = key.to_owned();
     later(move || {
-        let result = join(&key, false);
+        let result = join(&key, false, None);
         let old = {
             let mut s = lock();
             s.joining = None;
@@ -690,6 +733,66 @@ pub fn leave_call() {
     }
 }
 
+pub(super) fn update_nearby(location: Option<(NearbyScope, [f64; 3])>) {
+    let t = now();
+    let mut s = lock();
+    let scope = location.as_ref().map(|(scope, _)| scope);
+    if s.nearby.as_ref() != scope {
+        s.nearby = scope.cloned();
+        s.nearby_retry_at = 0;
+    }
+    if let Some(room) = s.call.as_ref().filter(|room| room.nearby.is_some()) {
+        if room.nearby.as_ref() != scope || t - room.alive_at() > 8000 {
+            let old = s.call.take().unwrap();
+            audio::keep_streams(&[]);
+            later(move || bye(&old));
+        } else if let Some((_, position)) = &location && t >= s.next_position {
+            send_position(&mut s, *position, t);
+        }
+        return;
+    }
+    let Some((scope, position)) = location else { return };
+    if s.call.is_some() || s.joining.is_some() || t < s.nearby_retry_at || s.incoming.values().any(|r| r.until >= t) {
+        return;
+    }
+    s.nearby_retry_at = t + 10_000;
+    s.joining = Some("nearby".into());
+    drop(s);
+    later(move || {
+        let still_current = || {
+            let s = lock();
+            s.nearby.as_ref() == Some(&scope) && s.joining.as_deref() == Some("nearby")
+        };
+        let result = still_current().then(|| join("nearby", true, Some(scope.clone())));
+        let mut s = lock();
+        let joining = s.joining.as_deref() == Some("nearby");
+        if joining {
+            s.joining = None;
+        }
+        match result {
+            Some(Ok(room)) if joining && s.nearby.as_ref() == Some(&scope) && s.call.is_none()
+                && super::net::generation() == scope.session => {
+                s.call = Some(room);
+                bump_volumes();
+                send_position(&mut s, position, now());
+                ping(&mut s);
+            }
+            Some(Ok(room)) => { drop(s); bye(&room); }
+            Some(Err(error)) if joining => set_note(&mut s, &error),
+            _ => {}
+        }
+    });
+}
+
+fn send_position(s: &mut Shared, position: [f64; 3], now: i64) {
+    let mut data = [0; 24];
+    for (out, coordinate) in data.chunks_exact_mut(8).zip(position) {
+        out.copy_from_slice(&coordinate.to_be_bytes());
+    }
+    s.next_position = now + 500;
+    send(s, vnet::T_POSITION, &data);
+}
+
 pub fn toggle_mute() {
     let mut s = lock();
     s.muted = !s.muted;
@@ -717,6 +820,7 @@ fn push_state(s: &Shared) {
 
 /// Leaves everything (the module was switched off / the game is closing).
 pub fn shutdown() {
+    update_nearby(None);
     leave_call();
     later(|| {
         lock().net = None;
@@ -736,12 +840,12 @@ pub fn tick() {
     }
     let (busy, last_try) = (s.rejoining, s.rejoin_at);
     let Some(r) = s.call.as_mut() else { return };
-    if r.lost_since != 0 && r.last_pong > r.resumed_at {
+    if r.lost_since != 0 && r.last_pong >= r.joined_at {
         r.lost_since = 0; // the new seat answers: recovered
     }
     let lost = r.lost_since != 0 && t - r.lost_since > GIVE_UP_MS;
-    let resume_over = r.carry_on && r.key.starts_with("dm:") && !r.saw_others && t - r.resumed_at > RESUME_WAIT_MS;
-    let retake = should_rejoin(r.alive_at(), t, busy, last_try).then(|| r.clone());
+    let resume_over = r.carry_on && r.key.starts_with("dm:") && !r.saw_others && t - r.joined_at > RESUME_WAIT_MS;
+    let retake = (r.nearby.is_none() && should_rejoin(r.alive_at(), t, busy, last_try)).then(|| r.clone());
     if lost {
         s.call = None;
         set_note(s, "Lost the voice call.");
@@ -763,19 +867,17 @@ pub fn tick() {
 /// Takes the same call's seat again: the server forgot the old one (it restarted) or the network changed.
 fn rejoin(old: Room) {
     later(move || {
-        // a private call nobody answered yet rings again; one that was going (or a group call) just carries on
-        let resume = old.saw_others || old.key.starts_with("g:");
-        let result = join(&old.key, resume);
+        // Avoid sending another ring when UDP could not connect in the first place.
+        let resume = old.saw_others || old.key.starts_with("g:") || old.last_pong == 0;
+        let result = join(&old.key, resume, None);
         let leftover = {
             let mut s = lock();
             s.rejoining = false;
             match result {
                 Ok(mut r) => {
                     r.since = old.since;
-                    r.resumed = true;
                     r.carry_on = resume;
-                    r.resumed_at = now();
-                    r.lost_since = if old.lost_since != 0 { old.lost_since } else { old.last_pong };
+                    r.lost_since = if old.lost_since != 0 { old.lost_since } else { old.alive_at() };
                     if s.call.as_ref().is_some_and(|c| c.sid == old.sid) {
                         s.call = Some(r);
                         bump_volumes();
@@ -788,7 +890,7 @@ fn rejoin(old: Room) {
                 Err(e) => {
                     log::debug!("Native voice: rejoin: {e}"); // the API is still restarting: tick() tries again
                     if let Some(c) = s.call.as_mut().filter(|c| c.sid == old.sid && c.lost_since == 0) {
-                        c.lost_since = c.last_pong;
+                        c.lost_since = c.alive_at();
                     }
                     None
                 }
@@ -831,11 +933,6 @@ pub fn calling() -> Option<String> {
 
 /// Picks up: joins the call (and switches Voice Chat on if it was off).
 pub fn accept(key: &str) {
-    {
-        let mut s = lock();
-        s.enable_module = true;
-        s.incoming.remove(key);
-    }
     join_call(key);
 }
 
@@ -1031,6 +1128,19 @@ pub fn refresh_calls() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn proximity_packets_match_the_java_world_and_gain() {
+        assert_eq!(world_token(0), "0");
+        assert_eq!(world_token(36), "10");
+        assert_eq!(world_token(-1), "3w5e11264sgsf");
+        let payload = [0, 0, 0, 1, 0, 0, 0, 0, 9, 128, 77];
+        let (from, seq, flags, opus, gain) = unpack_audio(vnet::T_NEAR_AUDIO, true, &payload).unwrap();
+        assert_eq!((from, seq, flags, opus), (1, 9, 0, &[77][..]));
+        assert_eq!(gain, 128.0 / 255.0);
+        assert!(unpack_audio(vnet::T_NEAR_AUDIO, false, &payload).is_none());
+        assert!(unpack_audio(vnet::T_NEAR_AUDIO, true, &[0; 9]).is_none());
+    }
+
     fn roster(ids: &[&str]) -> Vec<Member> {
         ids.iter().enumerate().map(|(i, id)| Member { sid: i as u32 + 1, user_id: (*id).to_owned(), ..Default::default() }).collect()
     }
@@ -1046,11 +1156,11 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_link_is_taken_again_only_after_it_worked() {
+    fn a_silent_seat_is_retried_with_a_delay() {
         let t = 100_000;
         assert!(should_rejoin(t - 6_000, t, false, 0), "silent for 6 s after working");
         assert!(!should_rejoin(t - 2_000, t, false, 0), "a short gap is a late pong");
-        assert!(!should_rejoin(0, t, false, 0), "it never worked (UDP blocked): no loop");
+        assert!(!should_rejoin(0, t, false, 0), "no seat has been taken");
         assert!(!should_rejoin(t - 6_000, t, true, 0), "already trying");
         assert!(!should_rejoin(t - 6_000, t, false, t - 1_000), "tried a second ago");
     }

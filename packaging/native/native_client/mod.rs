@@ -39,6 +39,8 @@ mod module;
 mod modules;
 mod qol_modules;
 mod net;
+mod game_theme;
+mod onboarding;
 mod pause_view;
 mod overlay_modules;
 mod preview3d;
@@ -99,6 +101,9 @@ struct State {
     ui: Ui,
     menu: Menu,
     cfg: UiConfig,
+    onboarding: onboarding::Onboarding,
+    theme_sync: game_theme::Sync,
+    startup_reveal: Option<f64>,
     /// Input events since the last frame, for the Native UI.
     events: Vec<Event>,
     was_open: bool,
@@ -173,6 +178,9 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
             ui: Ui::default(),
             menu: Menu::new_in(game_dir()),
             cfg: UiConfig::load(game_dir().as_deref()),
+            onboarding: onboarding::Onboarding::default(),
+            theme_sync: game_theme::Sync::default(),
+            startup_reveal: None,
             events: Vec::new(),
             was_open: false,
             editor: HudEditor::new(),
@@ -377,6 +385,8 @@ impl Game<'_> {
             speed: state.speed,
             ping: self.own_latency().unwrap_or(-1),
             server: self.server_address().map(str::to_owned),
+            nearby_world: self.remote.as_ref().filter(|r| r.joined && in_world && !self.remote_screen_up())
+                .map(|r| (r.level.clone(), r.hashed_seed)),
             cps_left: state.clicks[0].len() as u32,
             cps_right: state.clicks[1].len() as u32,
             mem_used,
@@ -417,6 +427,7 @@ impl Game<'_> {
     }
 
     pub(in crate::game) fn native_svc_disconnect(&mut self) {
+        voice::update_nearby(None);
         svc::on_disconnect();
     }
 
@@ -436,6 +447,7 @@ impl Game<'_> {
             String::new()
         };
         let (action, copied, pause_action) = with_state(|state| {
+            state.theme_sync.tick(&mut state.cfg);
             let g = self.native_view(state);
             home::tick(g.in_world, g.server.as_deref());
             let local = self.options.player_name();
@@ -609,7 +621,9 @@ impl Game<'_> {
                     }
                     state.was_open = true;
                 }
-                if state.emote_wheel.open {
+                if state.onboarding.replaying() {
+                    state.onboarding.draw(&mut state.ui, c, &mut state.cfg, &state.modules, true);
+                } else if state.emote_wheel.open {
                     if state.emote_wheel.draw(&mut state.ui, c) { action = menu::Action::Close; }
                 } else if state.relay_open {
                     if state.relay.draw(&mut state.ui, c, &mut state.cfg, g.in_world) == relay_view::RelayAction::Close {
@@ -1171,6 +1185,7 @@ impl State {
                 self.relay_open = true;
                 self.relay.opened(&mut self.ui, None);
             }
+            menu::Action::OpenOnboarding => self.onboarding.restart(),
             menu::Action::Close | menu::Action::None => {}
         }
     }
@@ -1223,6 +1238,12 @@ impl Game<'_> {
                     | if m.alt_key() { ui::MOD_ALT } else { 0 }
                     | if m.super_key() { ui::MOD_SUPER } else { 0 };
                 let close = with_state(|s| {
+                    if s.onboarding.replaying() {
+                        if !key.repeat {
+                            s.events.push(Event::Key { code: glfw, mods, pressed });
+                        }
+                        return false;
+                    }
                     let State { ui, menu, editor, editing, cfg, events, relay, relay_open, .. } = s;
                     if pressed && glfw == ui::KEY_ESCAPE {
                         return !if *relay_open {
@@ -1365,8 +1386,13 @@ pub(super) fn native_title_active(title: &horizon_client::title::Title) -> bool 
         Mode::Main => {
             s.servers_classic = false;
             s.servers.closed();
-            s.title_main = s.cfg.custom_title;
-            s.cfg.custom_title
+            s.title_main = s.cfg.custom_title || s.onboarding.visible(&s.cfg) || s.title_overlay != 0;
+            s.title_main
+        }
+        Mode::Onboarding(_) => {
+            s.title_main = s.onboarding.visible(&s.cfg)
+                || matches!(s.title_pending, Some(title_view::TitleAct::FinishOnboarding));
+            s.title_main
         }
         // The server list and its Add, Edit, Direct Connection and Delete screens (Native dialogs answer those).
         Mode::Multiplayer(
@@ -1382,11 +1408,6 @@ pub(super) fn native_title_active(title: &horizon_client::title::Title) -> bool 
     })
 }
 
-/// The Modern title screen has its own brand in its menu; Simple (v2.5.75) shows the game's Minecraft logo above the column.
-pub(super) fn native_title_wants_logo() -> bool {
-    with_state(|s| s.cfg.title_style == "simple")
-}
-
 // ── the game's own textures (block textures for the title world), resource packs included ──
 
 static RESOURCES: std::sync::Mutex<Option<horizon_assets::resource_source::ResourceSource>> = std::sync::Mutex::new(None);
@@ -1396,6 +1417,7 @@ static RESOURCES_GENERATION: std::sync::atomic::AtomicUsize = std::sync::atomic:
 pub(super) fn preload_title_world(root: &std::path::Path) {
     net::start(game_dir());
     let cfg = UiConfig::load(game_dir().as_deref());
+    native_ui::theme::set_palette(cfg.game_theme.as_ref().map(game_theme::Preference::palette));
     {
         let mut source = RESOURCES.lock().unwrap_or_else(|e| e.into_inner());
         if source.is_none() {
@@ -1438,19 +1460,21 @@ fn game_texture(root: &horizon_assets::resource_source::ResourceSource, name: &s
     native_ui::Image::decode(&bytes)
 }
 
-/// Shades the panorama before the game's logo and the Native foreground are submitted.
+/// Draws the backdrop before the Native title controls.
 pub(super) fn native_title_background(batch: &mut HudBatch) {
     with_state(|state| {
         let fb = [(batch.width * batch.scale) as u32, (batch.height * batch.scale) as u32];
-        let scale = (fb[0] as f32 / 1280.0).min(fb[1] as f32 / 760.0).max(0.75) * state.cfg.scale;
+        let scale = native_ui::brand::title_scale(fb) * state.cfg.scale;
         let c = &mut state.canvas;
         c.begin(fb[0], fb[1], scale);
-        state.title.background(c, state.title_main, state.cfg.title_style == "simple");
+        if !state.title_main || !state.onboarding.visible(&state.cfg) {
+            state.title.background(c, state.title_main, state.cfg.title_style == "simple");
+        }
         c.finish(batch);
     });
 }
 
-/// Draws only the Native foreground; the background pass precedes the game's logo.
+/// Draws the Native foreground after the background pass.
 pub(super) fn native_title_frame(
     batch: &mut HudBatch,
     title: &horizon_client::title::Title,
@@ -1468,8 +1492,9 @@ pub(super) fn native_title_frame(
         matches!(e, Event::Button { button: 0, pressed: false }))));
     let clip = if wants_clip { clipboard.get() } else { String::new() };
     let copied = with_state(|state| {
+        state.theme_sync.tick(&mut state.cfg);
         let fb = [(batch.width * batch.scale) as u32, (batch.height * batch.scale) as u32];
-        let scale = (fb[0] as f32 / 1280.0).min(fb[1] as f32 / 760.0).max(0.75) * state.cfg.scale;
+        let scale = native_ui::brand::title_scale(fb) * state.cfg.scale;
         let c = &mut state.canvas;
         c.begin(fb[0], fb[1], scale);
         let events = std::mem::take(&mut state.events);
@@ -1492,7 +1517,22 @@ pub(super) fn native_title_frame(
         if dialog.is_none() {
             state.servers_dialog.closed();
         }
-        match overlay {
+        let first = matches!(title.mode, horizon_client::title::Mode::Onboarding(_));
+        let main = first || matches!(title.mode, horizon_client::title::Mode::Main);
+        let setup = main && state.onboarding.visible(&state.cfg);
+        let reveal = main.then(|| startup_progress(&mut state.startup_reveal, state.ui.now)).flatten();
+        if setup {
+            state.ui.interactive = reveal.is_none();
+            let welcome = state.onboarding.welcoming();
+            state.onboarding.draw(&mut state.ui, c, &mut state.cfg, &state.modules, reveal.is_none());
+            if first && !state.onboarding.visible(&state.cfg) {
+                state.title_pending = Some(title_view::TitleAct::FinishOnboarding);
+            } else if first && welcome && onboarding::Onboarding::accessibility_shortcut(&mut state.ui, c) {
+                state.title_pending = Some(title_view::TitleAct::Accessibility);
+            }
+        } else {
+            state.ui.interactive = reveal.is_none();
+            match overlay {
             5 => {
                 if let Some(list) = state.servers_last.as_ref() {
                     state.servers.draw_behind(&mut state.ui, c, list);
@@ -1556,7 +1596,7 @@ pub(super) fn native_title_frame(
                     _ => {}
                 }
             }
-            _ => match state.title.draw(&mut state.ui, c, &info) {
+            _ => match state.title.draw(&mut state.ui, c, &info, reveal.is_none()) {
                 Some(title_view::TitleAct::NativeMods) => {
                     state.title_overlay = 1;
                     state.editing = false;
@@ -1578,6 +1618,17 @@ pub(super) fn native_title_frame(
                 Some(other) => state.title_pending = Some(other),
                 None => {}
             },
+            }
+        }
+        if let Some(progress) = reveal {
+            let target = if setup {
+                Some(onboarding::Onboarding::welcome_mark(c))
+            } else if !info.simple_style && overlay == 0 {
+                Some(title_view::brand_mark(c))
+            } else {
+                None
+            };
+            paint_startup_reveal(c, progress, target);
         }
         state.ui.tooltips(c);
         state.ui.end();
@@ -1591,6 +1642,22 @@ pub(super) fn native_title_frame(
         state.ui.clip_out.take()
     });
     if let Some(text) = copied { clipboard.set(&text); }
+}
+
+fn startup_progress(start: &mut Option<f64>, now: f64) -> Option<f32> {
+    if native_ui::brand::reduced_motion() {
+        return None;
+    }
+    let ms = now - *start.get_or_insert(now);
+    (ms < 780.0).then_some((ms / 780.0) as f32)
+}
+
+fn paint_startup_reveal(c: &mut Canvas, progress: f32, target: Option<native_ui::brand::Mark>) {
+    use native_ui::{brand::Mark, theme};
+    let fade = onboarding::smooth(((progress - 0.06) / 0.82).clamp(0.0, 1.0));
+    c.fill(0.0, 0.0, c.width(), c.height(), theme::alpha(theme::page(), 1.0 - fade));
+    let from = Mark::center(c);
+    from.toward(target.unwrap_or(from), onboarding::smooth(progress)).draw(c, if target.is_some() { 1.0 } else { 1.0 - fade });
 }
 
 struct TitleItemEnv<'a>(&'a horizon_client::item_render::ItemRenderer);
@@ -1771,6 +1838,11 @@ pub(super) fn native_title_apply(title: &mut horizon_client::title::Title, act: 
         TitleAct::Options => Some(Action::Options),
         TitleAct::Language => Some(Action::Language),
         TitleAct::Accessibility => Some(Action::Accessibility),
+        TitleAct::FinishOnboarding => {
+            title.mode = Mode::Main;
+            title.onboarding_finished = true;
+            None
+        }
         TitleAct::Quit => Some(Action::Quit),
         TitleAct::Join(address) => Some(Action::Connect { address, lan: false }),
         TitleAct::ServerButton { id, index } => {
@@ -1858,6 +1930,12 @@ pub(super) fn native_title_event(event: &WindowEvent, modifiers: winit::keyboard
                 | if modifiers.alt_key() { ui::MOD_ALT } else { 0 }
                 | if modifiers.super_key() { ui::MOD_SUPER } else { 0 };
             with_state(|s| {
+                if s.onboarding.visible(&s.cfg) && s.title_main {
+                    if !key.repeat {
+                        s.events.push(Event::Key { code: glfw, mods, pressed });
+                    }
+                    return;
+                }
                 let State { ui, menu, editor, relay, title, title_overlay, events, .. } = s;
                 if pressed && glfw == ui::KEY_ESCAPE && !title.accounts_open() {
                     let kept = match *title_overlay {
@@ -1980,20 +2058,34 @@ thread_local! {
 
 /// The exact same minimal style dropdown in the exact same top-right spot over Vanilla's title screen.
 pub(super) fn native_title_restore_frame(batch: &mut HudBatch, title: &horizon_client::title::Title) {
-    let show = matches!(title.mode, horizon_client::title::Mode::Main) && with_state(|s| !s.cfg.custom_title);
+    let show = matches!(title.mode, horizon_client::title::Mode::Main)
+        && with_state(|s| !s.title_main && !s.cfg.custom_title && !s.onboarding.visible(&s.cfg));
     if !show {
         CLASSIC_POINTER.with(|p| p.set((0.0, 0.0, false)));
         return;
     }
     with_state(|s| {
+        s.theme_sync.tick(&mut s.cfg);
         let fb = [(batch.width * batch.scale) as u32, (batch.height * batch.scale) as u32];
         let scale = (fb[0] as f32 / 1280.0).min(fb[1] as f32 / 760.0).max(0.75) * s.cfg.scale;
         let c = &mut s.canvas;
         c.begin(fb[0], fb[1], scale);
         let events = std::mem::take(&mut s.events);
         s.ui.begin(&events, scale);
+        let reveal = startup_progress(&mut s.startup_reveal, s.ui.now);
+        s.ui.interactive = reveal.is_none();
         if let Some(act) = s.title.draw_classic_style_overlay(&mut s.ui, c, game_dir()) {
             match act {
+                title_view::TitleAct::NativeMods => {
+                    s.title_was = true;
+                    s.title_overlay = 1;
+                    s.menu.opened(s.ui.now);
+                }
+                title_view::TitleAct::Relay => {
+                    s.title_was = true;
+                    s.title_overlay = 2;
+                    s.relay.opened(&mut s.ui, None);
+                }
                 title_view::TitleAct::SetStyle(style) => {
                     s.cfg.custom_title = true;
                     s.cfg.title_style = if style == "simple" { "simple".to_owned() } else { "modern".to_owned() };
@@ -2007,12 +2099,17 @@ pub(super) fn native_title_restore_frame(batch: &mut HudBatch, title: &horizon_c
         }
         s.ui.tooltips(c);
         s.ui.end();
+        if let Some(progress) = reveal {
+            paint_startup_reveal(c, progress, None);
+        }
         c.finish_with(batch, &mut |_batch, _draw| {});
     });
 }
 
 pub(super) fn native_title_restore_event(title: &horizon_client::title::Title, event: &WindowEvent) -> bool {
-    if !matches!(title.mode, horizon_client::title::Mode::Main) || with_state(|s| s.cfg.custom_title) {
+    if !matches!(title.mode, horizon_client::title::Mode::Main)
+        || with_state(|s| s.cfg.custom_title || s.onboarding.visible(&s.cfg) || s.title_overlay != 0)
+    {
         return false;
     }
     match event {

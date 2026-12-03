@@ -112,7 +112,12 @@ impl Waypoints {
     fn deaths(&mut self, g: &GameView) {
         let Some(w) = self.world.clone() else { return };
         let now = g.vitals.health > 0.0;
-        if self.alive && !now {
+        let died = self.alive && !now;
+        self.alive = now;
+        if !self.deaths {
+            return;
+        }
+        if died {
             let mut s = waypoints::store();
             for p in s.of(&w).into_iter().filter(|p| p.death) {
                 s.remove(&w, p.id);
@@ -131,7 +136,6 @@ impl Waypoints {
             drop(s);
             self.say("Death point saved".into());
         }
-        self.alive = now;
         if now {
             let back: Vec<u64> = self
                 .shown
@@ -160,7 +164,7 @@ impl Waypoints {
 
 impl Behaviour for Waypoints {
     fn needs_vitals(&self) -> bool {
-        self.deaths
+        true
     }
 
     fn hidden(&self, m: &ModuleState, id: &str) -> bool {
@@ -181,7 +185,10 @@ impl Behaviour for Waypoints {
             return;
         }
         self.dim = dim_of(g);
-        self.world = g.world.clone();
+        if self.world != g.world {
+            self.alive = false;
+            self.world.clone_from(&g.world);
+        }
         {
             let mut h = waypoints::here();
             h.world = g.world.clone();
@@ -195,9 +202,7 @@ impl Behaviour for Waypoints {
             self.shown_world = self.world.clone();
             self.shown_rev = rev;
         }
-        if self.deaths {
-            self.deaths(g);
-        }
+        self.deaths(g);
         let key = m.setting("add").map_or(-1, Setting::as_key);
         ADD_KEY.store(key, std::sync::atomic::Ordering::Relaxed);
         let down = g.playing && key >= 0 && g.is_down(key);
@@ -224,7 +229,7 @@ impl Behaviour for Waypoints {
         let marks: Vec<(f32, u32)> = self
             .shown
             .iter()
-            .filter(|p| p.visible)
+            .filter(|p| p.visible && (self.deaths || !p.death))
             .filter_map(|p| {
                 let at = waypoints::place_in(p, &self.dim, nether)?;
                 let (dx, dz) = (at[0] - g.x, at[2] - g.z);
@@ -257,7 +262,7 @@ impl Behaviour for Waypoints {
         let mut items: Vec<(&Point, [f64; 3], f64, u32)> = self
             .shown
             .iter()
-            .filter(|p| p.visible)
+            .filter(|p| p.visible && (m.bool("deaths") || !p.death))
             .filter_map(|p| {
                 let at = waypoints::place_in(p, &self.dim, nether)?;
                 let d = ((at[0] - g.x).powi(2) + (at[1] - g.y).powi(2) + (at[2] - g.z).powi(2)).sqrt();
@@ -724,7 +729,7 @@ fn notice(c: &mut Canvas, w: f32, h: f32, text: &str, a: f32) {
     let (x, y) = ((w - tw) / 2.0, h * 0.7);
     c.push_alpha(a);
     c.round(x - 26.0, y - 7.0, tw + 38.0, lh + 14.0, 9.0, 0xB3000000);
-    c.icon(theme::I_MAP_PIN, 12.0, x - 12.0, y + lh / 2.0, theme::ACCENT);
+    c.icon(theme::I_MAP_PIN, 12.0, x - 12.0, y + lh / 2.0, theme::accent());
     c.text(font::SEMIBOLD, fs, text, x + 2.0, y, 0xFFFFFFFF);
     c.pop_alpha();
 }

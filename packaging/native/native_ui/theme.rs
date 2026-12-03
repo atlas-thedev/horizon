@@ -27,6 +27,116 @@ pub const DANGER: u32 = 0xFFEF4444;
 pub const WHITE: u32 = 0xFFFFFFFF;
 pub const SOLID_FG: u32 = 0xFF09090B;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    pub page: u32,
+    pub surface: u32,
+    pub accent: u32,
+    pub border: Option<u32>,
+}
+
+pub fn on_color(background: u32) -> u32 {
+    if luminance(background) >= 0.179_128_8 {
+        0xFF000000
+    } else {
+        WHITE
+    }
+}
+
+fn luminance(color: u32) -> f64 {
+    let channel = |shift: u32| {
+        let value = f64::from((color >> shift) & 255u32) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+}
+
+pub fn readable_text(color: u32, background: u32) -> u32 {
+    let base = luminance(background);
+    let contrast = |color| {
+        let value = luminance(color);
+        (value.max(base) + 0.05) / (value.min(base) + 0.05)
+    };
+    if contrast(color) >= 4.5 {
+        return color;
+    }
+    let ink = on_color(background);
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..8 {
+        let mid = (low + high) / 2.0;
+        if contrast(mix(color, ink, mid)) >= 4.5 {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    mix(color, ink, high)
+}
+
+macro_rules! theme_colors {
+    ($($name:ident : $fallback:ident => $color:expr),+ $(,)?) => {
+        #[derive(Clone, Copy)]
+        struct Colors { $($name: u32),+ }
+
+        impl Colors {
+            fn new(palette: Palette) -> Self {
+                Self { $($name: ($color)(palette)),+ }
+            }
+        }
+
+        $(
+            pub fn $name() -> u32 {
+                PALETTE.get().map_or($fallback, |(_, colors)| colors.$name)
+            }
+        )+
+    };
+}
+
+theme_colors! {
+    page: PAGE => |p: Palette| p.page,
+    surface: SURFACE => |p: Palette| p.surface,
+    panel: PANEL => |p: Palette| mix(p.surface, on_color(p.surface), 0.025),
+    panel_hover: PANEL_HOVER => |p: Palette| mix(p.surface, on_color(p.surface), 0.075),
+    panel_pressed: PANEL_PRESSED => |p: Palette| mix(p.surface, on_color(p.surface), 0.115),
+    hairline: HAIRLINE => |p: Palette| alpha(p.border.unwrap_or_else(|| on_color(p.surface)), 0.10),
+    hairline_strong: HAIRLINE_STRONG => |p: Palette| alpha(p.border.unwrap_or_else(|| on_color(p.surface)), 0.19),
+    border_hover: BORDER_HOVER => |p: Palette| alpha(p.border.unwrap_or_else(|| on_color(p.surface)), 0.30),
+    subtle: SUBTLE => |p: Palette| alpha(on_color(p.surface), 0.06),
+    subtle_hover: SUBTLE_HOVER => |p: Palette| alpha(on_color(p.surface), 0.12),
+    text: TEXT => |p: Palette| on_color(p.surface),
+    text_strong: TEXT_STRONG => |p: Palette| on_color(p.surface),
+    text_secondary: TEXT_SECONDARY => |p: Palette| readable_text(mix(on_color(p.surface), p.surface, 0.28), p.surface),
+    text_muted: TEXT_MUTED => |p: Palette| readable_text(mix(on_color(p.surface), p.surface, 0.40), p.surface),
+    accent: ACCENT => |p: Palette| p.accent,
+    solid_fg: SOLID_FG => |p: Palette| on_color(p.accent),
+}
+
+thread_local! {
+    static PALETTE: std::cell::Cell<Option<(Palette, Colors)>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn set_palette(palette: Option<Palette>) {
+    if PALETTE.get().map(|(palette, _)| palette) != palette {
+        PALETTE.set(palette.map(|palette| (palette, Colors::new(palette))));
+    }
+}
+
+pub fn customized() -> bool {
+    PALETTE.get().is_some()
+}
+
+pub fn surface_or(fallback: u32) -> u32 {
+    PALETTE.get().map_or(fallback, |(_, colors)| colors.surface)
+}
+
+pub fn panel_or(fallback: u32) -> u32 {
+    PALETTE.get().map_or(fallback, |(_, colors)| colors.panel)
+}
+
 // Lucide icon codepoints.
 pub const I_MESSAGE: u32 = 0xE11A;
 pub const I_USERS: u32 = 0xE1A4;
@@ -161,15 +271,16 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
 
 /// Java's `String.hashCode`, so a name keeps the colour it has in the Java mod.
 fn java_hash(text: &str) -> i32 {
-    text.encode_utf16()
-        .fold(0i32, |h, unit| h.wrapping_mul(31).wrapping_add(i32::from(unit)))
+    text.encode_utf16().fold(0i32, |h, unit| {
+        h.wrapping_mul(31).wrapping_add(i32::from(unit))
+    })
 }
 
 /// A stable, friendly colour for a name (avatar fallback).
 pub fn name_color(name: Option<&str>) -> u32 {
     const PALETTE: [u32; 10] = [
-        0xFF6366F1, 0xFF8B5CF6, 0xFFEC4899, 0xFFF43F5E, 0xFFF97316, 0xFFEAB308, 0xFF22C55E, 0xFF14B8A6, 0xFF06B6D4,
-        0xFF3B82F6,
+        0xFF6366F1, 0xFF8B5CF6, 0xFFEC4899, 0xFFF43F5E, 0xFFF97316, 0xFFEAB308, 0xFF22C55E,
+        0xFF14B8A6, 0xFF06B6D4, 0xFF3B82F6,
     ];
     let h = name.map_or(0, |n| java_hash(&n.to_lowercase()));
     PALETTE[(h % PALETTE.len() as i32).unsigned_abs() as usize]

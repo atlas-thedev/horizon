@@ -546,4 +546,34 @@ patch(RENDER / 'hud.rs',
       '    }\n'
       '    /// A pack\'s particle sprite of any size packs whole, as vanilla\'s particle atlas stitches\n')
 
+# Native Toggle Sprint changes on physical presses. Vanilla's own toggle
+# options still get their normal key-repeat behavior with the module off.
+PLAY_INPUT = CLIENT / 'game/interface/play_input.rs'
+if PLAY_INPUT.is_file():
+    patch(PLAY_INPUT,
+          '        if let Some((slot, option)) = toggle {\n'
+          '            let action = match (pressed, repeat) {\n',
+          '        if let Some((slot, option)) = toggle {\n'
+          '            let native = horizon_client::native_ui::tweaks::get();\n'
+          '            let native_toggle = match slot {\n'
+          '                SPRINT => native.toggle_sprint,\n'
+          '                SNEAK => native.toggle_sneak,\n'
+          '                _ => false,\n'
+          '            };\n'
+          '            if native_toggle && pressed && repeat {\n'
+          '                return Ok(());\n'
+          '            }\n'
+          '            let was_down = self.toggles.is_down(slot);\n'
+          '            let action = match (pressed, repeat) {\n')
+    patch(PLAY_INPUT,
+          '            self.toggles.key(slot, action, screen_open, option);\n'
+          '            self.sync_toggle(slot);\n',
+          '            self.toggles.key(slot, action, screen_open, option || native_toggle);\n'
+          '            self.sync_toggle(slot);\n'
+          '            if native_toggle && slot == SPRINT && pressed && was_down && !self.toggles.is_down(slot)\n'
+          '                && let Some(player) = &mut self.player\n'
+          '            {\n'
+          '                player.sprinting = false;\n'
+          '            }\n')
+
 print('native_tweaks: Native Client engine hooks applied')

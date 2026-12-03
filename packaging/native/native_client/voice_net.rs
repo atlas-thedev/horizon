@@ -12,6 +12,8 @@ use std::time::Duration;
 pub const T_AUDIO: u8 = 1;
 pub const T_PING: u8 = 2;
 pub const T_BYE: u8 = 3;
+pub const T_POSITION: u8 = 4;
+pub const T_NEAR_AUDIO: u8 = 5;
 const MAGIC: u8 = 0x4E;
 const HEADER: usize = 10;
 const TAG: usize = 16;

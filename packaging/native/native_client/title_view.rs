@@ -10,7 +10,7 @@ use super::avatars;
 use super::common::badge;
 use super::relay;
 use super::ui::{self, Ui};
-use crate::native_ui::{Canvas, font, icons, theme};
+use crate::native_ui::{Canvas, brand::Mark, font, icons, theme};
 use std::collections::HashSet;
 
 const AD_ROTATE_MS: f64 = 12_000.0;
@@ -30,6 +30,7 @@ pub enum TitleAct {
     Language,
     /// The game's Accessibility Settings (vanilla's person button).
     Accessibility,
+    FinishOnboarding,
     /// The vanilla title screen from now on.
     Classic,
     /// Switch between "modern" (3D world + player) and "simple" (v2.5.75 centered) title layouts.
@@ -66,11 +67,13 @@ const PITCH: f32 = super::title_world::PITCH as f32;
 #[derive(Default)]
 pub struct TitleView {
     accounts: super::title_accounts::TitleAccounts,
+    minecraft_title: Option<(usize, Option<std::sync::Arc<crate::native_ui::Image>>)>,
     style_menu_open: bool,
     style_menu_motion: f32,
     style_chip_rect: [f64; 4],
     classic_quest_rect: [f64; 4],
     classic_ad_rect: [f64; 4],
+    classic_shortcuts_rect: [f64; 4],
     /// You, standing in the world (`title_world`).
     player: super::preview3d::PlayerPreview,
     /// The banner text closed with its X (this session), the quest card's quest and the picked reward.
@@ -94,6 +97,24 @@ fn style_label(mode: &str) -> &'static str {
     }
 }
 
+fn title_promo(doc: &super::home::Doc) -> Option<&super::home::Promo> {
+    doc.promos.iter().find(|p| !(doc.discord_linked && p.buttons.first().is_some_and(|b| b.action == "discord-link")))
+}
+
+fn modern_left(width: f32) -> f32 {
+    if width < 1000.0 { 24.0 } else { 44.0 }
+}
+
+fn modern_top(height: f32, promo: bool) -> f32 {
+    let total = 365.0 + if promo { PROMO_H + 12.0 } else { 0.0 };
+    24.0f32.max((height * 0.2).min((height - 40.0 - total) / 2.0))
+}
+
+pub(super) fn brand_mark(c: &Canvas) -> Mark {
+    let promo = super::home::get().as_ref().and_then(title_promo).is_some();
+    Mark { x: modern_left(c.width()) + 21.0, y: modern_top(c.height(), promo) + 23.0, size: 40.0 }
+}
+
 fn style_icon(mode: &str) -> u32 {
     match mode {
         "simple" => theme::I_LAYERS,
@@ -103,7 +124,7 @@ fn style_icon(mode: &str) -> u32 {
 }
 
 fn style_chip_width(c: &mut Canvas, mode: &str) -> f32 {
-    (c.text_width(font::SEMIBOLD, 12.0, style_label(mode)) + 50.0).max(96.0)
+    (c.text_width(font::SEMIBOLD, 13.0, style_label(mode)) + 64.0).max(116.0)
 }
 
 fn in_rect(x: f64, y: f64, r: [f64; 4]) -> bool {
@@ -147,6 +168,7 @@ impl TitleView {
         if in_rect(x, y, self.style_chip_rect)
             || in_rect(x, y, self.classic_quest_rect)
             || in_rect(x, y, self.classic_ad_rect)
+            || in_rect(x, y, self.classic_shortcuts_rect)
         {
             return true;
         }
@@ -174,13 +196,15 @@ impl TitleView {
         }
         if card_w >= 195.0 && (quests || !ads.is_empty()) {
             let cy = h - 34.0;
-            if let Some(d) = home.as_ref().filter(|_| quests) {
-                let qh = quest_height(card_w);
+            if let Some(d) = home.as_ref()
+                && let Some(copy) = self.quest_layout(c, d, card_w)
+            {
+                let qh = copy.height;
                 let qy = cy - qh;
                 if qy >= 64.0 {
                     let sc = f64::from(c.scale);
                     self.classic_quest_rect = [16.0 * sc, f64::from(qy) * sc, f64::from(card_w) * sc, f64::from(qh) * sc];
-                    if let Some(a) = self.quest_card(ui, c, d, 16.0, qy, card_w, qh) {
+                    if let Some(a) = self.quest_card(ui, c, d, 16.0, qy, card_w, &copy) {
                         act = Some(a);
                     }
                 }
@@ -197,6 +221,18 @@ impl TitleView {
                     }
                 }
             }
+        }
+        let scale = f64::from(c.scale);
+        self.classic_shortcuts_rect = [16.0 * scale, 16.0 * scale, 160.0 * scale, 34.0 * scale];
+        let mods = super::servers_view::tr("native.setup.mods", "Native Mods");
+        if button(ui, c, "title:vanilla:mods", 16.0, 16.0, 116.0, 34.0, &mods, icons::for_module("watermark", theme::I_SPARKLES)) {
+            act = Some(TitleAct::NativeMods);
+        }
+        if button(ui, c, "title:vanilla:relay", 142.0, 16.0, 34.0, 34.0, "", theme::I_MESSAGE) {
+            act = Some(TitleAct::Relay);
+        }
+        if ui.hover(c, 142.0, 16.0, 34.0, 34.0) {
+            ui.tip("Relay");
         }
         ui.interactive = interactive;
         if let Some(style_act) = self.draw_style_dropdown(ui, c, w - 16.0, 16.0, "vanilla", 1.0) {
@@ -244,7 +280,7 @@ impl TitleView {
         c.gradient_v(0.0, h * 0.55, w, h * 0.45, 0x00000000, 0xA6000000);
     }
 
-    pub fn draw(&mut self, ui: &mut Ui, c: &mut Canvas, info: &TitleInfo) -> Option<TitleAct> {
+    pub fn draw(&mut self, ui: &mut Ui, c: &mut Canvas, info: &TitleInfo, show_brand: bool) -> Option<TitleAct> {
         self.opened(ui);
         super::wardrobe::sync_session();
         let (w_all, h_all) = (c.width(), c.height());
@@ -264,19 +300,14 @@ impl TitleView {
         c.push_alpha(inn);
         let mut act = None;
         let home = super::home::get();
-        let promo = home.as_ref().and_then(|d| {
-            d.promos
-                .iter()
-                .find(|p| !(d.discord_linked && p.buttons.first().is_some_and(|b| b.action == "discord-link")))
-                .cloned()
-        });
+        let promo = home.as_ref().and_then(title_promo);
         let ads: Vec<Ad> = ads::list(info.game_dir.clone()).into_iter().filter(|a| !self.hidden_ads.contains(&a.id)).collect();
         let quests = home.as_ref().is_some_and(|d| !d.quests.is_empty());
-        let pad = if simple { 16.0 } else if w_all < 1000.0 { 24.0 } else { 44.0 };
+        let pad = if simple { 16.0 } else { modern_left(w_all) };
         let pill = self.appear(ui, 1);
 
         if simple {
-            if let Some(a) = self.draw_simple_layout(ui, c, info, home.as_ref(), promo.as_ref(), &ads, w_all, h_all, pill) {
+            if let Some(a) = self.draw_simple_layout(ui, c, info, home.as_ref(), promo, &ads, w_all, h_all, pill) {
                 act = Some(a);
             }
         } else {
@@ -305,7 +336,7 @@ impl TitleView {
             }
 
             // The menu.
-            if let Some(a) = self.menu(ui, c, info, home.as_ref(), promo.as_ref(), pad, pw, h_all) {
+            if let Some(a) = self.menu(ui, c, info, home.as_ref(), promo, pad, pw, h_all, show_brand) {
                 act = Some(a);
             }
 
@@ -331,7 +362,8 @@ impl TitleView {
                 let e = self.appear(ui, 5);
                 c.push_alpha(e);
                 let ad_h = if ads.is_empty() { 0.0 } else { cards_w * 5.0 / 12.0 + 62.0 };
-                let qh = if quests { quest_height(cards_w) } else { 0.0 };
+                let quest = home.as_ref().and_then(|d| self.quest_layout(c, d, cards_w).map(|copy| (d, copy)));
+                let qh = quest.as_ref().map_or(0.0, |(_, copy)| copy.height);
                 let show_ad = !ads.is_empty() && (!quests || cy - ad_h - 12.0 - qh >= 64.0) && cy - ad_h >= 64.0;
                 if show_ad {
                     cy -= ad_h;
@@ -340,9 +372,9 @@ impl TitleView {
                     }
                     cy -= 12.0;
                 }
-                if let Some(d) = home.as_ref().filter(|_| quests)
+                if let Some((d, copy)) = quest
                     && cy - qh >= 64.0
-                    && let Some(a) = self.quest_card(ui, c, d, card_x + (1.0 - e) * 20.0, cy - qh, cards_w, qh)
+                    && let Some(a) = self.quest_card(ui, c, d, card_x + (1.0 - e) * 20.0, cy - qh, cards_w, &copy)
                 {
                     act = Some(a);
                 }
@@ -399,12 +431,17 @@ impl TitleView {
         c.text(font::BOLD, 16.0, "Native", 52.0, 18.0, theme::TEXT_STRONG);
 
         // Centered column (v2.5.75 proportions)
-        let (bw, bh, step) = (400.0f32.min(w_all - 120.0), 40.0f32, 48.0f32);
+        let (mut bw, bh, step) = (400.0f32.min(w_all - 120.0), 40.0f32, 48.0f32);
+        let has_cards = home.is_some_and(|d| !d.quests.is_empty()) || !ads.is_empty();
+        if has_cards && w_all >= 710.0 { bw = bw.min(w_all - 454.0); }
         let half = (bw - 8.0) / 2.0;
         let x = (w_all - bw) / 2.0;
-        let total = step * 4.0 + 12.0 + bh + if promo.is_some() { PROMO_H + 12.0 } else { 0.0 };
+        let qside = 300.0f32.min(x - 32.0);
+        let stack_tools = has_cards && qside >= 195.0 && x - 2.0 * step < qside + 24.0;
+        let total = step * 4.0 + 12.0 + bh + if stack_tools { step } else { 0.0 } + if promo.is_some() { PROMO_H + 12.0 } else { 0.0 };
         let mut y = 96.0f32.max((h_all / 4.0 + 96.0).min(h_all - 44.0 - total));
 
+        self.draw_minecraft_title(c, w_all, bw, y);
         if self.simple_row_button(ui, c, 0, "menu:singleplayer", x, y, bw, bh, &tr("menu.singleplayer", "Singleplayer"), true) {
             act = Some(TitleAct::Singleplayer);
         }
@@ -430,34 +467,38 @@ impl TitleView {
         if button(ui, c, "menu:quit", x + half + 8.0, y, half, bh, &tr("menu.quit", "Quit Game"), 0) {
             act = Some(TitleAct::Quit);
         }
-        if button(ui, c, "menu:relay", x - bh - 8.0, y, bh, bh, "", theme::I_MESSAGE) {
+        let tools_y = if stack_tools { y + step } else { y };
+        let relay_x = if stack_tools { w_all / 2.0 - bh - 4.0 } else { x - step };
+        let classic_x = if stack_tools { w_all / 2.0 + 4.0 } else { x + bw + 8.0 };
+        if button(ui, c, "menu:relay", relay_x, tools_y, bh, bh, "", theme::I_MESSAGE) {
             act = Some(TitleAct::Relay);
         }
-        if ui.hover(c, x - bh - 8.0, y, bh, bh) {
+        if ui.hover(c, relay_x, tools_y, bh, bh) {
             ui.tip("Relay: friends and chat");
         }
         let unread = relay::unread_total();
         if unread > 0 {
-            badge(c, x - 2.0, y + 2.0, unread);
+            badge(c, relay_x + bh - 2.0, tools_y + 2.0, unread);
         }
-        if button(ui, c, "menu:language", x - (bh + 8.0) * 2.0, y, bh, bh, "", theme::I_GLOBE) {
+        if button(ui, c, "menu:language", relay_x - step, tools_y, bh, bh, "", theme::I_GLOBE) {
             act = Some(TitleAct::Language);
         }
-        if ui.hover(c, x - (bh + 8.0) * 2.0, y, bh, bh) {
+        if ui.hover(c, relay_x - step, tools_y, bh, bh) {
             ui.tip(&tr("options.language", "Language..."));
         }
-        if button(ui, c, "menu:classic", x + bw + 8.0, y, bh, bh, "", theme::I_LAYERS) {
+        if button(ui, c, "menu:classic", classic_x, tools_y, bh, bh, "", theme::I_LAYERS) {
             act = Some(TitleAct::Classic);
         }
-        if ui.hover(c, x + bw + 8.0, y, bh, bh) {
+        if ui.hover(c, classic_x, tools_y, bh, bh) {
             ui.tip("Vanilla title screen");
         }
-        if button(ui, c, "menu:accessibility", x + bw + 8.0 + bh + 8.0, y, bh, bh, "", theme::I_PERSON) {
+        if button(ui, c, "menu:accessibility", classic_x + step, tools_y, bh, bh, "", theme::I_PERSON) {
             act = Some(TitleAct::Accessibility);
         }
-        if ui.hover(c, x + bw + 8.0 + bh + 8.0, y, bh, bh) {
+        if ui.hover(c, classic_x + step, tools_y, bh, bh) {
             ui.tip(&tr("options.accessibility", "Accessibility Settings..."));
         }
+        if stack_tools { y = tools_y; }
         if let (Some(p), Some(d)) = (promo, home)
             && let Some(a) = self.promo_card(ui, c, p, d, x, y + bh + 12.0, bw, PROMO_H)
         {
@@ -480,25 +521,24 @@ impl TitleView {
             c.pop_alpha();
         }
         // Bottom-left: quest card when there is room
-        let qside = (w_all - bw) / 2.0 - bh - 8.0 - 32.0;
-        let qw = 300.0f32.min(qside);
+        let qw = qside;
         if let Some(d) = home
-            && !d.quests.is_empty()
-            && qw >= 200.0
+            && qw >= 195.0
+            && let Some(copy) = self.quest_layout(c, d, qw)
         {
-            let qh = quest_height(qw);
+            let qh = copy.height;
             let qy = h_all - 36.0 - qh;
             if qy >= 64.0 {
                 let e = self.appear(ui, 5);
                 c.push_alpha(e);
-                if let Some(a) = self.quest_card(ui, c, d, 16.0 - (1.0 - e) * 20.0, qy, qw, qh) {
+                if let Some(a) = self.quest_card(ui, c, d, 16.0 - (1.0 - e) * 20.0, qy, qw, &copy) {
                     act = Some(a);
                 }
                 c.pop_alpha();
             }
         }
         // Bottom-right: ad card when there is room
-        let cw = 300.0f32.min(qside);
+        let cw = qside;
         if !ads.is_empty() && cw >= 230.0 {
             let ad_h = cw * 5.0 / 12.0 + 62.0;
             let ay = h_all - 36.0 - ad_h;
@@ -532,7 +572,32 @@ impl TitleView {
         hit
     }
 
-    /// Minimal Native dropdown in the same top-right spot across Modern, Simple, and Vanilla title screens.
+    /// Draw the wordmark above the first menu row, using the active resource pack.
+    fn draw_minecraft_title(&mut self, c: &mut Canvas, width: f32, column: f32, menu_top: f32) {
+        let generation = super::resources_generation();
+        if self.minecraft_title.as_ref().map(|(g, _)| *g) != Some(generation) {
+            let (generation, source) = super::title_resources();
+            let image = source.and_then(|root| super::game_texture(&root, "gui/title/minecraft"));
+            self.minecraft_title = Some((generation, image));
+        }
+        let w = 384.0f32.min(column).min((menu_top - 68.0) * 256.0 / 44.0);
+        let h = w * 44.0 / 256.0;
+        let y = (menu_top + 52.0 - h) / 2.0;
+        if let Some((_, Some(mark))) = &self.minecraft_title {
+            let x = (width - w) / 2.0;
+            if mark.width == mark.height {
+                let split = w * 155.0 / 274.0;
+                c.image(mark, x, y, split, h, [0.0, 0.0, 155.0 / 256.0, 44.0 / 256.0], theme::WHITE);
+                c.image(mark, x + split, y, w - split, h, [0.0, 45.0 / 256.0, 119.0 / 256.0, 89.0 / 256.0], theme::WHITE);
+            } else {
+                c.image(mark, x, y, w, h, [0.0, 0.0, 1.0, 44.0 / 64.0], theme::WHITE);
+            }
+        } else {
+            let tw = c.text_width(font::BOLD, 25.0, "Minecraft");
+            c.text(font::BOLD, 25.0, "Minecraft", (width - tw) / 2.0, y, theme::WHITE);
+        }
+    }
+
     fn draw_style_dropdown(&mut self, ui: &mut Ui, c: &mut Canvas, right: f32, top: f32, mode: &str, entrance: f32) -> Option<TitleAct> {
         if self.style_menu_open && ui.keys.iter().any(|(k, _)| *k == ui::KEY_ESCAPE) {
             self.style_menu_open = false;
@@ -550,11 +615,12 @@ impl TitleView {
         }
         let hv = ui.anim_on("title:style#h", over_chip || self.style_menu_open, 16.0);
         c.push_alpha(entrance);
-        c.round(x, top, chip_w, chip_h, 10.0, theme::mix(0xE2090A0C, 0xF514161B, hv));
-        c.outline(x, top, chip_w, chip_h, 10.0, 1.0, theme::mix(0x1EFFFFFF, 0x36FFFFFF, hv));
-        c.icon(style_icon(mode), 13.5, x + 16.0, top + chip_h / 2.0, theme::TEXT_STRONG);
-        let lh = c.line_height(font::SEMIBOLD, 12.0);
-        c.text(font::SEMIBOLD, 12.0, label, x + 29.0, top + (chip_h - lh) / 2.0, theme::TEXT_STRONG);
+        c.round(x, top, chip_w, chip_h, 18.0, theme::mix(0xE608090C, 0xFA17181C, hv));
+        c.outline(x, top, chip_w, chip_h, 18.0, 1.0, theme::mix(theme::HAIRLINE_STRONG, theme::BORDER_HOVER, hv));
+        c.circle(x + 18.0, top + 18.0, 11.0, theme::SUBTLE_HOVER);
+        c.icon(style_icon(mode), 13.0, x + 18.0, top + 18.0, theme::WHITE);
+        let lh = c.line_height(font::SEMIBOLD, 13.0);
+        c.text(font::SEMIBOLD, 13.0, label, x + 36.0, top + (chip_h - lh) / 2.0, theme::WHITE);
         c.icon(if self.style_menu_open { theme::I_CHEVRON_UP } else { theme::I_CHEVRON_DOWN }, 11.5, x + chip_w - 13.0, top + chip_h / 2.0, theme::TEXT_SECONDARY);
         if ui.clicked(c, "title:style:chip", x, top, chip_w, chip_h) {
             self.style_menu_open = !self.style_menu_open;
@@ -570,10 +636,10 @@ impl TitleView {
             return None;
         }
 
-        let w = 148.0;
+        let w = 160.0;
         let dx = (right - w).max(8.0);
         let dy = top + chip_h + 6.0 - 6.0 * (1.0 - self.style_menu_motion);
-        let row_h = 32.0;
+        let row_h = 36.0;
         let dh = 12.0 + row_h * 3.0;
         if ui.interactive && self.style_menu_open && ui.pressed && !over_chip && !ui.hover(c, dx, dy, w, dh) {
             self.style_menu_open = false;
@@ -582,9 +648,9 @@ impl TitleView {
 
         let mut act = None;
         c.push_alpha(self.style_menu_motion);
-        c.shadow(dx, dy + 3.0, w, dh, 10.0, 16.0, 0x99000000);
-        c.round(dx, dy, w, dh, 10.0, 0xF5090A0D);
-        c.outline(dx, dy, w, dh, 10.0, 1.0, theme::HAIRLINE_STRONG);
+        c.shadow(dx, dy + 3.0, w, dh, 16.0, 24.0, 0x99000000);
+        c.round(dx, dy, w, dh, 16.0, 0xFA08090C);
+        c.outline(dx, dy, w, dh, 16.0, 1.0, theme::HAIRLINE_STRONG);
         let (rx, rw) = (dx + 6.0, w - 12.0);
         let mut ry = dy + 6.0;
 
@@ -615,32 +681,33 @@ impl TitleView {
             ui.cursor_hand = true;
         }
         let hv = ui.anim_on(&format!("{id}#h"), over, 18.0);
-        c.round(x, y, w, h, 7.0, theme::mix(if active { 0x16FFFFFF } else { 0x00000000 }, 0x22FFFFFF, hv));
-        let fg = if active { theme::TEXT_STRONG } else { theme::mix(theme::TEXT_SECONDARY, theme::TEXT_STRONG, hv) };
-        c.icon(icon, 13.0, x + 15.0, y + h / 2.0, fg);
+        c.round(x, y, w, h, 11.0, theme::mix(if active { theme::WHITE } else { 0 }, if active { 0xFFE8E9EF } else { theme::SUBTLE_HOVER }, hv));
+        let fg = if active { theme::SOLID_FG } else { theme::mix(theme::TEXT, theme::TEXT_STRONG, hv) };
+        c.icon(icon, 14.0, x + 17.0, y + h / 2.0, fg);
         let fnt = if active { font::SEMIBOLD } else { font::MEDIUM };
-        let lh = c.line_height(font::SEMIBOLD, 12.0);
-        c.text(fnt, 12.0, title, x + 28.0, y + (h - lh) / 2.0, fg);
+        let lh = c.line_height(font::SEMIBOLD, 13.0);
+        c.text(fnt, 13.0, title, x + 34.0, y + (h - lh) / 2.0, fg);
         if active {
-            c.icon(theme::I_CHECK, 12.0, x + w - 13.0, y + h / 2.0, theme::TEXT_STRONG);
+            c.icon(theme::I_CHECK, 12.0, x + w - 13.0, y + h / 2.0, fg);
         }
         ui.clicked(c, id, x, y, w, h)
     }
 
     /// The menu down the left: the brand, Play, the other ways in, then the small buttons and the promo.
     #[allow(clippy::too_many_arguments)]
-    fn menu(&mut self, ui: &mut Ui, c: &mut Canvas, info: &TitleInfo, home: Option<&super::home::Doc>, promo: Option<&super::home::Promo>, x: f32, w: f32, h_all: f32) -> Option<TitleAct> {
+    fn menu(&mut self, ui: &mut Ui, c: &mut Canvas, info: &TitleInfo, home: Option<&super::home::Doc>, promo: Option<&super::home::Promo>, x: f32, w: f32, h_all: f32, show_brand: bool) -> Option<TitleAct> {
         let mut act = None;
         let (rh, gap, sq) = (46.0f32, 8.0f32, 40.0f32);
-        let total = 50.0 + 28.0 + (rh + gap) * 4.0 + 6.0 + 15.0 + sq + 10.0 + if promo.is_some() { PROMO_H + 12.0 } else { 0.0 };
-        let mut y = 24.0f32.max((h_all * 0.2).min((h_all - 40.0 - total) / 2.0));
+        let mut y = modern_top(h_all, promo.is_some());
         let mp = info.allows_multiplayer;
         let tr = |key: &str, fallback: &str| horizon_client::lang::get_or(key, fallback);
 
         // The brand.
         let e0 = self.appear(ui, 0);
         c.push_alpha(e0);
-        c.icon(icons::for_module("watermark", u32::MAX), 40.0, x + 21.0, y + 23.0, 0xFFFFFFFF);
+        if show_brand {
+            Mark { x: x + 21.0, y: y + 23.0, size: 40.0 }.draw(c, 1.0);
+        }
         c.text(font::BOLD, 26.0, "Native", x + 54.0, y - 2.0, theme::TEXT_STRONG);
         c.text(font::MEDIUM, 12.5, &format!("Minecraft {}", horizon_core::VANILLA_VERSION), x + 55.0, y + 30.0, 0xB3FFFFFF);
         c.pop_alpha();
@@ -919,8 +986,6 @@ fn run(b: &ads::Button) -> Option<TitleAct> {
     None
 }
 
-const QUEST: u32 = 0xFFB5F23D;
-const QUEST_DARK: u32 = 0xFF16210A;
 const SALE: u32 = 0xFFB91C1C;
 const PROMO_H: f32 = 88.0;
 
@@ -929,11 +994,6 @@ fn countdown(ends_at: f64) -> String {
     let s = ((ends_at - super::home::server_now()) / 1000.0).max(0.0) as u64;
     let (d, h, m, sec) = (s / 86400, s / 3600 % 24, s / 60 % 60, s % 60);
     if d > 0 { format!("{d}d {h}h {m}m {sec}s") } else if h > 0 { format!("{h}h {m}m {sec}s") } else { format!("{m}m {sec}s") }
-}
-
-fn quest_height(w: f32) -> f32 {
-    let tile = 84.0f32.min((w - 32.0 - 16.0) / 3.0);
-    30.0 + 12.0 + 26.0 + 10.0 + tile + 10.0 + 18.0 + 14.0 + 36.0 + 14.0
 }
 
 fn goal_text(q: &super::home::Quest) -> String {
@@ -959,11 +1019,10 @@ fn fmt_thousands(n: i64) -> String {
 /// A reward's picture: the cape's front, a cosmetic's render, or the coin amount.
 fn reward_art(c: &mut Canvas, r: &super::home::Reward, x: f32, y: f32, s: f32) {
     if r.coins() {
-        c.circle(x + s / 2.0, y + s / 2.0 - 8.0, s * 0.2, 0xFFF5B301);
-        c.circle(x + s / 2.0, y + s / 2.0 - 8.0, s * 0.12, 0xFFB98300);
-        let n = fmt_thousands(r.amount);
-        let tw = c.text_width(font::BOLD, 12.0, &n);
-        c.text(font::BOLD, 12.0, &n, x + (s - tw) / 2.0, y + s - 22.0, 0xFFFFD35C);
+        static COIN: std::sync::OnceLock<Option<std::sync::Arc<crate::native_ui::Image>>> = std::sync::OnceLock::new();
+        if let Some(icon) = COIN.get_or_init(|| crate::native_ui::Image::decode(crate::native_ui::assets::COIN)) {
+            c.stamp(icon.id, icon, x, y, s, s, true, theme::WHITE);
+        }
         return;
     }
     match super::net::image(&r.image, 2 * 1024 * 1024) {
@@ -1183,172 +1242,168 @@ impl TitleView {
         None
     }
 
-    /// The quest card, bottom-left: state strip, title, rewards (pick one for "1 of N"), progress and the action.
     #[allow(clippy::too_many_arguments)]
-    fn quest_card(&mut self, ui: &mut Ui, c: &mut Canvas, d: &super::home::Doc, x: f32, y: f32, w: f32, h: f32) -> Option<TitleAct> {
+    fn quest_card(&mut self, ui: &mut Ui, c: &mut Canvas, d: &super::home::Doc, x: f32, y: f32, w: f32, copy: &QuestLayout) -> Option<TitleAct> {
         let quests = &d.quests;
-        if self.quest_index >= quests.len() {
-            self.quest_index = 0;
-        }
         let q = &quests[self.quest_index];
-        let (active, complete, claimed) = (q.state == "active", q.state == "complete", q.state == "claimed");
+        let complete = q.state == "complete";
+        let claimed = q.state == "claimed";
         let (claim_busy, message) = super::home::claim_state();
         let busy = claim_busy.as_deref() == Some(q.id.as_str());
-        let (code, _, link_busy) = super::home::link_state();
-        let strip = if !d.signed_in {
-            "Sign in to do quests".to_owned()
-        } else if let Some(m) = message {
-            m
-        } else if claimed {
-            "Reward claimed \u{2713}".into()
-        } else if complete {
-            "Quest complete! Claim your reward".into()
-        } else if q.discord() {
-            "Link your Discord to complete".into()
-        } else {
-            "Waiting for quest completion\u{2026}".into()
-        };
-        let sh = 30.0;
-        c.shadow(x, y + 8.0, w, h, 16.0, 30.0, theme::alpha(QUEST, 0.18));
-        c.round(x, y, w, h, 16.0, QUEST);
-        let strip = c.ellipsize(font::SEMIBOLD, 12.5, &strip, w - 24.0);
-        let sw = c.text_width(font::SEMIBOLD, 12.5, &strip);
-        let lh = c.line_height(font::SEMIBOLD, 12.5);
-        c.text(font::SEMIBOLD, 12.5, &strip, x + (w - sw) / 2.0, y + (sh - lh) / 2.0, QUEST_DARK);
-        let (bx, by, bwid, bhgt) = (x + 3.0, y + sh, w - 6.0, h - sh - 3.0);
-        c.round(bx, by, bwid, bhgt, 13.0, 0xF60B0D10);
-        // Title row.
-        let (px, py) = (bx + 14.0, by + 12.0);
-        c.icon(horizon_client::native_ui::icons::named("trophy", theme::I_SPARKLES), 17.0, px + 8.0, py + 12.0, QUEST);
-        let title = c.ellipsize(font::BOLD, 15.0, &q.title, bwid - 90.0);
-        let tlh = c.line_height(font::BOLD, 15.0);
-        c.text(font::BOLD, 15.0, &title, px + 24.0, py + 12.0 - tlh / 2.0, 0xFFFFFFFF);
+        let (h, left, inner) = (copy.height, x + 14.0, w - 28.0);
+        c.shadow(x, y + 8.0, w, h, 16.0, 28.0, 0x80000000);
+        c.round(x, y, w, h, 16.0, 0xE608090C);
+        c.outline(x, y, w, h, 16.0, 1.0, theme::HAIRLINE);
+        let mut tag = quest_label("tag");
         if quests.len() > 1 {
-            let ax = bx + bwid - 50.0;
-            if ui.icon_button(c, "title:quest:prev", ax, py, 22.0, theme::I_CHEVRON_LEFT, None) {
+            tag.push_str(&format!("   {} / {}", self.quest_index + 1, quests.len()));
+            if ui.icon_button(c, "title:quest:prev", x + w - 58.0, y + 6.0, 24.0, theme::I_CHEVRON_LEFT, None) {
                 self.quest_index = (self.quest_index + quests.len() - 1) % quests.len();
             }
-            if ui.icon_button(c, "title:quest:next", ax + 24.0, py, 22.0, theme::I_CHEVRON_RIGHT, None) {
+            if ui.icon_button(c, "title:quest:next", x + w - 32.0, y + 6.0, 24.0, theme::I_CHEVRON_RIGHT, None) {
                 self.quest_index = (self.quest_index + 1) % quests.len();
             }
-        } else {
-            let (hx, hy) = (bx + bwid - 24.0, py + 12.0);
-            c.circle(hx, hy, 9.0, 0x33FFFFFF);
-            let qw = c.text_width(font::BOLD, 11.0, "?");
-            let qlh = c.line_height(font::BOLD, 11.0);
-            c.text(font::BOLD, 11.0, "?", hx - qw / 2.0, hy - qlh / 2.0, 0xCCFFFFFF);
-            if ui.hover(c, hx - 10.0, hy - 10.0, 20.0, 20.0) {
-                ui.tip(&goal_text(q));
+        }
+        c.text(font::SEMIBOLD, 11.0, &tag, left, y + 12.0, theme::TEXT_SECONDARY);
+        let mut cy = y + 32.0;
+        for line in &copy.title {
+            c.text(font::SEMIBOLD, 17.0, line, left, cy, theme::TEXT_STRONG);
+            cy += 22.0;
+        }
+        cy += 4.0;
+        for line in &copy.body {
+            c.text(font::REGULAR, 13.0, line, left, cy, theme::TEXT);
+            cy += 18.0;
+        }
+        if !copy.server.is_empty() {
+            c.icon(theme::I_SERVER, 13.0, left + 7.0, cy + 11.0, theme::TEXT_SECONDARY);
+            let host = c.ellipsize(font::MEDIUM, 12.0, &copy.server, inner - 21.0);
+            c.text(font::MEDIUM, 12.0, &host, left + 21.0, cy + 3.0, theme::TEXT_SECONDARY);
+            cy += 20.0;
+        }
+        if ui.hover(c, left, y + 12.0, inner, cy - y - 12.0) {
+            let mut tip = goal_text(q);
+            if q.ends_at > 0.0 {
+                tip.push_str(&format!(" · {} {}", quest_label("ends_in"), countdown(q.ends_at)));
+            }
+            ui.tip(&tip);
+        }
+        cy += 8.0;
+        let count = q.rewards.len();
+        let picked = self.picked.get_or_insert_with(|| (String::new(), 0));
+        if picked.0 != q.id || picked.1 >= count {
+            *picked = (q.id.clone(), 0);
+        }
+        let fixed_choice = claimed && q.pick_one() && (0..count as i64).contains(&q.choice);
+        if fixed_choice { picked.1 = q.choice as usize; }
+        let browse = count > 1 && !fixed_choice;
+        if browse {
+            if ui.icon_button(c, "title:quest:reward-prev", x + w - 60.0, cy + 3.0, 22.0, theme::I_CHEVRON_LEFT, None) {
+                picked.1 = (picked.1 + count - 1) % count;
+            }
+            if ui.icon_button(c, "title:quest:reward-next", x + w - 36.0, cy + 3.0, 22.0, theme::I_CHEVRON_RIGHT, None) {
+                picked.1 = (picked.1 + 1) % count;
             }
         }
-        // Reward tiles.
-        let n = q.rewards.len().min(3);
-        let tile = 84.0f32.min((bwid - 28.0 - 16.0) / 3.0);
-        let tx0 = bx + (bwid - (n as f32 * tile + (n.saturating_sub(1)) as f32 * 8.0)) / 2.0;
-        let ty = py + 34.0;
-        let can_pick = complete && q.pick_one() && !busy;
-        if self.picked.as_ref().map(|(id, _)| id.as_str()) != Some(q.id.as_str()) {
-            self.picked = None;
-        }
-        let picked = self.picked.as_ref().map(|(_, i)| *i);
-        for (i, r) in q.rewards.iter().take(n).enumerate() {
-            let tx = tx0 + i as f32 * (tile + 8.0);
-            let id = format!("title:quest:r{i}");
-            let over = ui.hover(c, tx, ty, tile, tile);
-            let sel = if claimed { q.choice == i as i64 || !q.pick_one() } else { picked == Some(i) };
-            let hv = ui.anim_on(&format!("{id}#h"), over && can_pick, 14.0);
-            c.round(tx, ty, tile, tile, 10.0, theme::mix(0xFF1A1D24, 0xFF232733, hv));
-            if sel {
-                c.outline(tx, ty, tile, tile, 10.0, 2.0, QUEST);
-            }
-            reward_art(c, r, tx, ty, tile);
+        if let Some(r) = q.rewards.get(picked.1) {
+            reward_art(c, r, left, cy, 28.0);
+            let mut name = if r.coins() { format!("{} {}", fmt_thousands(r.amount), d.coins_name) } else { r.name.clone() };
             if r.owned && !r.coins() {
-                c.round(tx + 5.0, ty + 5.0, 36.0, 14.0, 7.0, 0xCC000000);
-                let olh = c.line_height(font::BOLD, 8.0);
-                c.text(font::BOLD, 8.0, "OWNED", tx + 9.0, ty + 5.0 + (14.0 - olh) / 2.0, QUEST);
+                name.push_str(&format!(" · {}", quest_label("owned")));
             }
-            if over {
-                ui.tip(&r.name);
-                if can_pick {
-                    ui.cursor_hand = true;
-                }
-            }
-            if can_pick && ui.clicked(c, &id, tx, ty, tile, tile) {
-                self.picked = Some((q.id.clone(), i));
+            let name_w = inner - 36.0 - if browse { 50.0 } else { 0.0 };
+            let visible = c.ellipsize(font::SEMIBOLD, 13.0, &name, name_w);
+            let lh = c.line_height(font::SEMIBOLD, 13.0);
+            c.text(font::SEMIBOLD, 13.0, &visible, left + 36.0, cy + (28.0 - lh) / 2.0, theme::TEXT_STRONG);
+            if ui.hover(c, left, cy, name_w + 36.0, 28.0) {
+                if browse { name.push_str(&format!(" ({}/{})", picked.1 + 1, count)); }
+                ui.tip(&name);
             }
         }
-        let picked = self.picked.as_ref().map(|(_, i)| *i);
-        // Text.
-        let ly = ty + tile + 10.0;
-        let line = if !q.description.is_empty() {
-            q.description.clone()
-        } else if q.pick_one() {
-            format!("Earn 1 of {} rewards{}", q.rewards.len(), if q.ends_at > 0.0 { " for a limited time!" } else { "!" })
-        } else {
-            format!("Earn {}!", if q.rewards.len() == 1 { q.rewards[0].name.clone() } else { "every reward".into() })
-        };
-        let line = c.ellipsize(font::MEDIUM, 12.0, &line, bwid - 24.0);
-        let lw = c.text_width(font::MEDIUM, 12.0, &line);
-        c.text(font::MEDIUM, 12.0, &line, bx + (bwid - lw) / 2.0, ly, 0xE6FFFFFF);
-        // Action.
-        let (ax, aw, ah) = (bx + 12.0, bwid - 24.0, 36.0);
-        let ay = by + bhgt - 12.0 - ah;
-        if active && !q.discord() && d.signed_in {
-            // Progress bar with the minutes, and Join for the quest's server.
-            let done = if q.goal_minutes > 0 { (q.minutes / q.goal_minutes as f64).min(1.0) as f32 } else { 0.0 };
+        let ay = y + h - 42.0;
+        c.fill(left, ay - 10.0, inner, 1.0, theme::HAIRLINE_STRONG);
+        if let Some(msg) = message {
+            let visible = c.ellipsize(font::MEDIUM, 12.0, &msg, inner);
+            c.text(font::MEDIUM, 12.0, &visible, left, ay + 6.0, theme::TEXT);
+            if ui.hover(c, left, ay, inner, 30.0) { ui.tip(&msg); }
+            return None;
+        }
+        if q.state == "active" && !q.discord() && d.signed_in {
             let server = q.servers.first();
-            let join_w = if server.is_some() { 74.0 } else { 0.0 };
-            let bar_w = aw - join_w - if join_w > 0.0 { 8.0 } else { 0.0 };
-            c.round(ax, ay, bar_w, ah, 10.0, 0xFF1A1D24);
-            if done > 0.0 {
-                c.round(ax, ay, (ah * 0.5).max(bar_w * done), ah, 10.0, theme::alpha(QUEST, 0.9));
-            }
-            let prog = format!("{} / {} min{}", q.minutes.floor() as i64, q.goal_minutes, server.map_or(String::new(), |s| format!(" on {s}")));
-            let prog = c.ellipsize(font::SEMIBOLD, 12.0, &prog, bar_w - 16.0);
-            let pw = c.text_width(font::SEMIBOLD, 12.0, &prog);
-            let plh = c.line_height(font::SEMIBOLD, 12.0);
-            c.text(font::SEMIBOLD, 12.0, &prog, ax + (bar_w - pw) / 2.0, ay + (ah - plh) / 2.0, 0xFFFFFFFF);
-            if let Some(server) = server
-                && ui.button(c, "title:quest:join", ax + bar_w + 8.0, ay, join_w, ah, "Join", theme::I_PLAY, ui::BTN_GLASS)
+            let bar_w = inner - if server.is_some() { 70.0 } else { 0.0 };
+            let progress = format!("{} / {} {}", q.minutes.floor() as i64, q.goal_minutes, quest_label("minutes"));
+            let progress_size = 13.0f32.min(13.0 * bar_w / c.text_width(font::SEMIBOLD, 13.0, &progress));
+            c.text(font::SEMIBOLD, progress_size, &progress, left, ay, theme::TEXT_STRONG);
+            c.round(left, ay + 23.0, bar_w, 3.0, 1.5, 0x38FFFFFF);
+            let fill = if q.goal_minutes > 0 { bar_w * (q.minutes / q.goal_minutes as f64).min(1.0) as f32 } else { 0.0 };
+            if fill > 0.0 { c.round(left, ay + 23.0, fill, 3.0, (fill / 2.0).min(1.5), theme::WHITE); }
+            if let Some(host) = server
+                && quest_action(ui, c, "title:quest:join", x + w - 72.0, ay, 58.0, &quest_label("join"), false)
             {
-                return Some(TitleAct::Join(server.clone()));
+                return Some(TitleAct::Join(host.clone()));
             }
             return None;
         }
-        let (label, enabled) = if !d.signed_in {
-            ("Sign in with Native".to_owned(), false)
-        } else if claimed {
-            ("Claimed".to_owned(), false)
-        } else if complete {
-            (if q.pick_one() && picked.is_none() { "Pick a reward".to_owned() } else { "Claim reward".to_owned() }, !busy && (!q.pick_one() || picked.is_some()))
+        if !d.signed_in || claimed {
+            let (icon, label) = if claimed { (theme::I_CHECK, "claimed") } else { (theme::I_USER, "sign_in") };
+            c.icon(icon, 14.0, left + 7.0, ay + 15.0, theme::TEXT_SECONDARY);
+            let lh = c.line_height(font::MEDIUM, 13.0);
+            c.text(font::MEDIUM, 13.0, &quest_label(label), left + 22.0, ay + (30.0 - lh) / 2.0, theme::TEXT);
+            return None;
+        }
+        let (code, _, link_busy) = super::home::link_state();
+        let label = if complete {
+            quest_label(if q.pick_one() { "claim_this" } else { "claim" })
         } else {
-            (code.as_ref().map_or_else(|| "Link Discord".to_owned(), |code| format!("/link {code}  \u{b7}  Copy")), !link_busy)
+            code.as_ref().map_or_else(|| quest_label("link"), |code| format!("/link {code} · {}", quest_label("copy")))
         };
-        let over = ui.hover(c, ax, ay, aw, ah) && enabled;
-        let hv = ui.anim_on("title:quest:act#h", over, 14.0);
-        c.round(ax, ay, aw, ah, 10.0, if enabled { theme::mix(QUEST, 0xFFC8FF5A, hv) } else { 0xFF2A2E36 });
-        if busy {
-            ui.dots(c, ax + aw / 2.0, ay + ah / 2.0, QUEST_DARK);
-        } else {
-            let lw = c.text_width(font::BOLD, 13.5, &label);
-            let llh = c.line_height(font::BOLD, 13.5);
-            c.text(font::BOLD, 13.5, &label, ax + (aw - lw) / 2.0, ay + (ah - llh) / 2.0, if enabled { QUEST_DARK } else { 0xFF9CA3AF });
-        }
-        if over {
-            ui.cursor_hand = true;
-        }
-        if enabled && ui.clicked(c, "title:quest:act", ax, ay, aw, ah) {
+        if quest_action(ui, c, "title:quest:act", left, ay, inner, &label, busy || (!complete && link_busy)) {
             if complete {
-                super::home::claim(&q.id, if q.pick_one() { picked } else { None });
+                super::home::claim(&q.id, q.pick_one().then_some(picked.1));
             } else if let Some(code) = code {
                 ui.clip_out = Some(format!("/link {code}"));
-                if !d.discord_invite.is_empty() {
-                    super::common::open_url(&d.discord_invite);
-                }
+                if !d.discord_invite.is_empty() { super::common::open_url(&d.discord_invite); }
             } else {
                 super::home::start_link();
             }
         }
         None
     }
+
+    fn quest_layout(&mut self, c: &mut Canvas, d: &super::home::Doc, w: f32) -> Option<QuestLayout> {
+        if self.quest_index >= d.quests.len() { self.quest_index = 0; }
+        let q = d.quests.get(self.quest_index)?;
+        let title = super::common::wrap(c, font::SEMIBOLD, 17.0, &q.title, w - 28.0);
+        let description = if q.description.is_empty() { goal_text(q) } else { q.description.clone() };
+        let body = super::common::wrap(c, font::REGULAR, 13.0, &description, w - 28.0);
+        let server = if q.description.is_empty() { String::new() } else { q.servers.first().cloned().unwrap_or_default() };
+        let height = 132.0 + title.len() as f32 * 22.0 + body.len() as f32 * 18.0 + if server.is_empty() { 0.0 } else { 20.0 };
+        Some(QuestLayout { title, body, server, height })
+    }
+}
+
+struct QuestLayout {
+    title: Vec<String>,
+    body: Vec<String>,
+    server: String,
+    height: f32,
+}
+
+fn quest_label(key: &str) -> String {
+    horizon_client::lang::get(&format!("native.quest.{key}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn quest_action(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, label: &str, busy: bool) -> bool {
+    let over = !busy && ui.hover(c, x, y, w, 30.0);
+    if over { ui.cursor_hand = true; }
+    let hv = ui.anim_on(&format!("{id}#h"), over, 14.0);
+    c.round(x, y, w, 30.0, 15.0, theme::mix(theme::WHITE, 0xFFE8E9EF, hv));
+    if busy {
+        ui.dots(c, x + w / 2.0, y + 15.0, theme::SOLID_FG);
+    } else {
+        let (tw, lh) = (c.text_width(font::SEMIBOLD, 13.0, label), c.line_height(font::SEMIBOLD, 13.0));
+        c.text(font::SEMIBOLD, 13.0, label, x + (w - tw) / 2.0, y + (30.0 - lh) / 2.0, theme::SOLID_FG);
+    }
+    !busy && ui.clicked(c, id, x, y, w, 30.0)
 }

@@ -3,12 +3,12 @@
 #![allow(dead_code)]
 
 use super::avatars;
-use super::boxes::Boxes;
+use super::boxes::{Boxes, CardMesh};
 use super::net::{self, Pic};
 use super::relay;
 use super::ui::Ui;
 use super::wardrobe::{self, Item, Locker};
-use horizon_client::native_ui::{Canvas, Image, theme};
+use horizon_client::native_ui::{Canvas, Image};
 use horizon_cosmetics::Bone;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -81,17 +81,15 @@ fn skin_of(name: &str, native_signed: bool) -> (Option<Arc<Image>>, Option<bool>
         });
         if let Some(hash) = hash {
             let base = if base.is_empty() { wardrobe::base() } else { base };
-            return match net::image(&net::hash_url(&base, &hash), 2 * 1024 * 1024) {
-                Pic::Ready(img) => (Some(img), slim),
-                _ => (None, slim),
-            };
+            if let Some(img) = skin_reference(&base, &hash) {
+                return (Some(img), slim);
+            }
         }
         if let Some(hash) = relay::snapshot().me_skin {
             let base = if base.is_empty() { wardrobe::base() } else { base };
-            return match net::image(&net::hash_url(&base, &hash), 2 * 1024 * 1024) {
-                Pic::Ready(img) => (Some(img), slim),
-                _ => (None, slim),
-            };
+            if let Some(img) = skin_reference(&base, &hash) {
+                return (Some(img), slim);
+            }
         }
         if let Some(uuid) = net::account().and_then(|a| a.uuid).filter(|u| !u.is_empty()) {
             return (mojang_skin_image(&uuid), slim);
@@ -102,6 +100,25 @@ fn skin_of(name: &str, native_signed: bool) -> (Option<Arc<Image>>, Option<bool>
         return (mojang_skin_image(&uuid), None);
     }
     (None, Some(false))
+}
+
+fn skin_reference(base: &str, reference: &str) -> Option<Arc<Image>> {
+    if let Some(uuid) = reference.strip_prefix("mj:") {
+        return mojang_skin_image(uuid);
+    }
+    if reference.len() != 64 || !reference.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    match net::image(&net::hash_url(base, reference), 2 * 1024 * 1024) {
+        Pic::Ready(image) => Some(image),
+        _ => None,
+    }
+}
+
+pub(super) fn player_skin(who: &str) -> Option<(Arc<Image>, bool)> {
+    let (skin, slim) = skin_of(who, is_signed_in_as(who));
+    skin.map(|skin| (skin, slim.unwrap_or(false)))
+        .or_else(|| default_steve().map(|skin| (skin, false)))
 }
 
 enum MojangSkin {
@@ -184,6 +201,102 @@ fn image_of(url: Option<&str>) -> Option<Arc<Image>> {
     match net::image(url?, 4 * 1024 * 1024) {
         Pic::Ready(img) => Some(img),
         _ => None,
+    }
+}
+
+struct CapeFrame {
+    texture: Arc<Image>,
+    frames: u32,
+    frame: u32,
+}
+
+fn cape_frame(item: &Item, elapsed: Option<f64>) -> Option<CapeFrame> {
+    let still = image_of(item.still_url.as_deref());
+    if item.animated() && (elapsed.is_some() || still.is_none())
+        && let Some(texture) = image_of(item.strip_url.as_deref())
+    {
+        return Some(CapeFrame { texture, frames: item.frames, frame: item.frame(elapsed.unwrap_or(0.0)) as u32 });
+    }
+    still.map(|texture| CapeFrame { texture, frames: 1, frame: 0 })
+}
+
+struct Cosmetic {
+    model: Arc<super::super::native_cosmetics::Model>,
+    texture: Arc<Image>,
+    side: u8,
+}
+
+fn cosmetic(locker: &Locker, item: &Item) -> Option<Cosmetic> {
+    let model = super::super::native_cosmetics::preview_model(&wardrobe::base(), &item.model_hash()?)?;
+    let texture = image_of(wardrobe::texture_url(locker, item).as_deref())?;
+    let side = locker.sides.get(item.group()).copied().unwrap_or(0).clamp(0, 2) as u8;
+    Some(Cosmetic { model, texture, side })
+}
+
+#[derive(PartialEq, Eq)]
+struct CardKey {
+    skin: Option<u64>,
+    slim: bool,
+    texture: u64,
+    model: Option<String>,
+    frame: u32,
+    side: u8,
+}
+
+#[derive(Default)]
+pub(super) struct CosmeticCards {
+    player: PlayerPreview,
+    meshes: HashMap<String, (CardKey, CardMesh)>,
+}
+
+impl CosmeticCards {
+    pub fn draw(
+        &mut self,
+        c: &mut Canvas,
+        rect: [f32; 4],
+        skin: &Option<(Arc<Image>, bool)>,
+        locker: &Locker,
+        item: &Item,
+        elapsed: Option<f64>,
+    ) -> bool {
+        let tick = (elapsed.unwrap_or(0.0) * 16.0).floor() as u32;
+        let (cape, model, image, frame, side) = if item.is_cape() {
+            let Some(cape) = cape_frame(item, elapsed) else { return false };
+            let (image, frame) = (cape.texture.id, cape.frame);
+            (Some(cape), None, image, frame, 0)
+        } else {
+            let Some(model) = cosmetic(locker, item) else { return false };
+            let (image, side) = (model.texture.id, model.side);
+            (None, Some(model), image, tick, side)
+        };
+        let key = CardKey {
+            skin: skin.as_ref().map(|(image, _)| image.id),
+            slim: skin.as_ref().is_some_and(|(_, slim)| *slim),
+            texture: image,
+            model: item.model_hash(),
+            frame,
+            side,
+        };
+        if let Some((cached, mesh)) = self.meshes.get(&item.id)
+            && *cached == key
+        {
+            mesh.draw(c, rect);
+            return true;
+        }
+        self.player.slim = key.slim;
+        if matches!(item.group(), "back" | "capes") {
+            self.player.face_back();
+        } else {
+            self.player.face_front();
+        }
+        self.player.pose([0.0, 0.0, 1.0], skin.as_ref().map(|(image, _)| image.clone()), cape.as_ref(), model.as_slice(), tick as f32 / 16.0);
+        let Some(mesh) = self.player.b.card_mesh() else { return false };
+        mesh.draw(c, rect);
+        if self.meshes.len() >= 48 && !self.meshes.contains_key(&item.id) {
+            self.meshes.clear();
+        }
+        self.meshes.insert(item.id.clone(), (key, mesh));
+        true
     }
 }
 
@@ -311,26 +424,13 @@ impl PlayerPreview {
             self.slim = slim;
         }
         // The cape: the store cape worn (or the one being hovered), only for signed-in Native accounts.
-        let mut cape: Option<Arc<Image>> = None;
-        let (mut cape_frames, mut cape_frame) = (1u32, 0u32);
         let cape_item = match hover {
             Some(i) if i.is_cape() => Some(i.clone()),
             _ if native_signed => wardrobe::item(l, l.equipped.as_deref()),
             _ => None,
         };
-        if bare != Some("capes")
-            && let Some(item) = &cape_item
-        {
-            cape = image_of(item.still_url.as_deref());
-            if item.animated()
-                && let Some(strip) = image_of(item.strip_url.as_deref())
-            {
-                // The animated strip: the cube below picks the current frame.
-                cape = Some(strip);
-                cape_frames = item.frames;
-                cape_frame = item.frame(ui.now / 1000.0) as u32;
-            }
-        }
+        let mut cape = cape_item.as_ref().filter(|_| bare != Some("capes"))
+            .and_then(|item| cape_frame(item, Some(ui.now / 1000.0)));
         // A back item (wings, blades, backpacks) takes the cape's place, like in game.
         let hover_back = hover.is_some_and(|h| !h.is_cape() && h.group() == "back");
         let back_worn = bare != Some("back") && ((native_signed && l.wearing.contains_key("back")) || hover_back);
@@ -357,25 +457,31 @@ impl PlayerPreview {
         {
             worn.push(h.clone());
         }
-        let models: Vec<(Item, Arc<super::super::native_cosmetics::Model>, Arc<Image>)> = worn
-            .into_iter()
-            .filter_map(|item| {
-                let model = super::super::native_cosmetics::preview_model(&wardrobe::base(), &item.model_hash()?)?;
-                let tex = image_of(wardrobe::texture_url(l, &item).as_deref())?;
-                Some((item, model, tex))
-            })
-            .collect();
+        let models: Vec<_> = worn.iter().filter_map(|item| cosmetic(l, item)).collect();
+        let placement = [cx, y + h / 2.0 + 3.0 * scale, scale];
+        self.pose(placement, skin, cape.as_ref(), &models, self.time);
+        self.b.end(c);
+        if let Some(stage_front) = self.stage_front {
+            stage_front(c, cx, y + h / 2.0 + 3.0 * scale, scale, self.yaw, self.pitch);
+        }
+        if let Some(name) = self.nametag.as_deref().filter(|n| !n.is_empty()) {
+            // Over the head like in game: model y = -16 is the top of the head, the tag sits a little above it.
+            let bottom = y + h / 2.0 + 3.0 * scale + (-16.0 - 7.0) * self.pitch.cos() * scale;
+            name_tag(c, name, cx, bottom, (scale * 0.28).max(1.5));
+        }
+    }
 
-        self.b.begin(cx, y + h / 2.0 + 3.0 * scale, scale, self.yaw, self.pitch);
+    fn pose(&mut self, [cx, cy, scale]: [f32; 3], skin: Option<Arc<Image>>, cape: Option<&CapeFrame>, models: &[Cosmetic], time: f32) {
+        self.b.begin(cx, cy, scale, self.yaw, self.pitch);
         self.b.translate(0.0, -8.0, 0.0);
-        self.arm_swing = (self.time * 1.6).sin() * 0.04;
+        self.arm_swing = (time * 1.6).sin() * 0.04;
         let legacy = skin.as_ref().is_some_and(|s| s.height * 2 == s.width);
         let tex_h = if legacy { 32 } else { 64 };
         let (tint, tint_alt) = if skin.is_some() { (0xFFFFFFFF, 0xFFFFFFFF) } else { (0xFF8A8F98, 0xFFA3A8B1) };
         let s: Arc<Image> = skin.clone().unwrap_or_else(|| self.white.clone());
         let (tw, th) = if skin.is_some() { (64, tex_h) } else { (2, 2) };
         let has_skin = skin.is_some();
-        let hides_hat = models.iter().any(|(_, m, _)| m.hides_hat());
+        let hides_hat = models.iter().any(|item| item.model.hides_hat());
         // Head.
         self.bone(Bone::Head);
         self.part(&s, tw, th, [-4.0, -8.0, -4.0], [8.0, 8.0, 8.0], [0.0, 0.0], false, tint, tint_alt);
@@ -390,12 +496,12 @@ impl PlayerPreview {
         if has_skin && !legacy {
             self.b.cube(&s, tw, th, [-4.0, 0.0, -2.0], [8.0, 12.0, 4.0], [16.0, 32.0], 0.25, false, tint);
         }
-        if let Some(cape) = &cape {
+        if let Some(cape) = cape {
             self.b.push();
             self.b.translate(0.0, 0.0, 2.0);
-            self.b.rotate(0.1 + (self.time * 1.2).sin() * 0.03, 0.0, 0.0);
+            self.b.rotate(0.1 + (time * 1.2).sin() * 0.03, 0.0, 0.0);
             self.b.rotate(0.0, std::f32::consts::PI, 0.0);
-            self.b.cube(cape, 64, 32 * cape_frames, [-5.0, 0.0, -1.0], [10.0, 16.0, 1.0], [0.0, 32.0 * cape_frame as f32], 0.0, false, 0xFFFFFFFF);
+            self.b.cube(&cape.texture, 64, 32 * cape.frames, [-5.0, 0.0, -1.0], [10.0, 16.0, 1.0], [0.0, 32.0 * cape.frame as f32], 0.0, false, 0xFFFFFFFF);
             self.b.pop();
         }
         self.b.pop();
@@ -436,15 +542,13 @@ impl PlayerPreview {
         }
         self.b.pop();
         // The cosmetics, posed on the bones.
-        let time = f64::from(self.time);
-        for (item, model, tex) in &models {
-            let side = l.sides.get(item.group()).copied().unwrap_or(0).clamp(0, 2) as u8;
+        for Cosmetic { model, texture, side } in models {
             let [mw, mh] = model.texture_size();
             let (mw, mh) = (mw as u32, mh as u32);
             let b = &mut self.b;
             let slim_up = if self.slim { 2.5 } else { 2.0 };
             let arm_swing = self.arm_swing;
-            model.walk(side, time, &mut |step| match step {
+            model.walk(*side, f64::from(time), &mut |step| match step {
                 super::super::native_cosmetics::Walk::Push => b.push(),
                 super::super::native_cosmetics::Walk::Pop => b.pop(),
                 super::super::native_cosmetics::Walk::Root(bone) => match bone {
@@ -468,22 +572,12 @@ impl PlayerPreview {
                     // Like vanilla's no-cull cosmetic layers.
                     b.two_sided = true;
                     for cube in cubes {
-                        b.cube(tex, mw, mh, cube.origin, cube.size, cube.uv, cube.inflate, cube.mirror, 0xFFFFFFFF);
+                        b.cube(texture, mw, mh, cube.origin, cube.size, cube.uv, cube.inflate, cube.mirror, 0xFFFFFFFF);
                     }
                     b.two_sided = false;
                 }
             });
         }
-        self.b.end(c);
-        if let Some(stage_front) = self.stage_front {
-            stage_front(c, cx, y + h / 2.0 + 3.0 * scale, scale, self.yaw, self.pitch);
-        }
-        if let Some(name) = self.nametag.as_deref().filter(|n| !n.is_empty()) {
-            // Over the head like in game: model y = -16 is the top of the head, the tag sits a little above it.
-            let bottom = y + h / 2.0 + 3.0 * scale + (-16.0 - 7.0) * self.pitch.cos() * scale;
-            name_tag(c, name, cx, bottom, (scale * 0.28).max(1.5));
-        }
-        let _ = theme::TEXT;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -542,33 +636,19 @@ mod tests {
 
 /// The player's skin, reduced to a sensible size for the wheel.
 pub fn wheel_skin(name: &str) -> (Arc<Image>, bool) {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    static URLS: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
-    static SMALL: OnceLock<Mutex<HashMap<u64, Arc<Image>>>> = OnceLock::new();
     let (skin, directory_slim) = skin_of(name, is_signed_in_as(name));
     let local = wheel_local_look(name);
-    let slim = directory_slim.or_else(|| local.as_ref().map(|(_, slim)| *slim))
-        .or_else(|| net::account().and_then(|a| a.model).map(|m| m.eq_ignore_ascii_case("slim"))).unwrap_or(false);
+    let slim = directory_slim.or_else(|| local.as_ref().map(|(_, slim)| *slim)).unwrap_or(false);
     let skin = skin.or_else(|| {
-        let reference = local.as_ref().map(|(hash, _)| hash.clone()).or_else(|| super::avatars::own(name))?;
-        let url = if let Some(uuid) = reference.strip_prefix("mj:") {
-            let mut map = URLS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-            if !map.contains_key(uuid) {
-                map.insert(uuid.to_string(), None);
-                let uuid = uuid.to_string();
-                let _ = std::thread::Builder::new().name("Native wheel skin".into()).spawn(move || {
-                    let result = super::avatars::mojang_skin_url(&uuid);
-                    URLS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert(uuid, result);
-                });
-            }
-            map.get(uuid).cloned().flatten()
-        } else if reference.len() == 64 && reference.bytes().all(|b| b.is_ascii_hexdigit()) {
-            Some(net::hash_url(&wardrobe::base(), &reference))
-        } else { None }?;
-        match net::image(&url, 2 * 1024 * 1024) { Pic::Ready(img) => Some(img), _ => None }
+        let reference = local.as_ref().map(|(hash, _)| hash.clone()).or_else(|| avatars::own(name))?;
+        skin_reference(&wardrobe::base(), &reference)
     });
-    let Some(skin) = skin else { return (wheel_steve(), false) };
+    let skin = skin.map(|image| (image, slim)).unwrap_or_else(|| (default_steve().unwrap_or_else(wheel_steve), false));
+    fit_wheel_skin(skin)
+}
+
+pub(super) fn fit_wheel_skin((skin, slim): (Arc<Image>, bool)) -> (Arc<Image>, bool) {
+    static SMALL: OnceLock<Mutex<HashMap<u64, Arc<Image>>>> = OnceLock::new();
     if skin.width <= 64 { return (skin, slim); }
     let mut cache = SMALL.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     if let Some(small) = cache.get(&skin.id) { return (small.clone(), slim); }

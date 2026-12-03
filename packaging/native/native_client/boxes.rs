@@ -44,6 +44,27 @@ struct Quad {
     color: u32,
 }
 
+pub struct CardMesh {
+    quads: Vec<Quad>,
+    center: [f32; 2],
+    extent: [f32; 2],
+}
+
+impl CardMesh {
+    pub fn draw(&self, c: &mut Canvas, [x, y, w, h]: [f32; 4]) {
+        let scale = (w / self.extent[0]).min(h / self.extent[1]);
+        let center = [x + w / 2.0, y + h / 2.0];
+        c.push_clip(x, y, w, h);
+        c.push_solid();
+        for quad in &self.quads {
+            let xy = std::array::from_fn(|i| center[i % 2] + (quad.xy[i] - self.center[i % 2]) * scale);
+            c.free_quad(None::<&Arc<Image>>, xy, [0.0; 8], quad.color);
+        }
+        c.pop_alpha();
+        c.pop_clip();
+    }
+}
+
 impl Default for Boxes {
     fn default() -> Self {
         Self::new()
@@ -301,6 +322,27 @@ impl Boxes {
             c.free_quad(None::<&Arc<Image>>, q.xy, [0.0; 8], q.color);
         }
         c.pop_alpha();
+    }
+
+    pub fn card_mesh(&mut self) -> Option<CardMesh> {
+        if self.quads.is_empty() {
+            return None;
+        }
+        self.quads.sort_by(|a, b| b.z.total_cmp(&a.z));
+        let (mut min, mut max) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+        for quad in &self.quads {
+            for corner in quad.xy.chunks_exact(2) {
+                for axis in 0..2 {
+                    min[axis] = min[axis].min(corner[axis]);
+                    max[axis] = max[axis].max(corner[axis]);
+                }
+            }
+        }
+        Some(CardMesh {
+            quads: self.quads.drain(..).collect(),
+            center: std::array::from_fn(|i| (min[i] + max[i]) / 2.0),
+            extent: std::array::from_fn(|i| (max[i] - min[i]).max(1.0)),
+        })
     }
 
     /// A preview wireframe, in the exact same model/camera transform as the skinned cubes.

@@ -251,16 +251,16 @@ impl Wheel {
         let pill_y = (cy - outer - 44.0).max(12.0);
         c.shadow(pill_x, pill_y + 2.0, pill_w, pill_h, 8.0, 14.0, 0x55000000);
         c.round(pill_x, pill_y, pill_w, pill_h, 8.0, 0xD811131A);
-        c.outline(pill_x, pill_y, pill_w, pill_h, 8.0, 1.0, theme::HAIRLINE_STRONG);
+        c.outline(pill_x, pill_y, pill_w, pill_h, 8.0, 1.0, theme::hairline_strong());
         let page_txt = format!("{} {}", horizon_client::lang::get("native.emotes.page"), self.page + 1);
         let pw = c.text_width(font::SEMIBOLD, 12.0, &page_txt);
         let plh = c.line_height(font::SEMIBOLD, 12.0);
-        c.text(font::SEMIBOLD, 12.0, &page_txt, cx - pw / 2.0, pill_y + (pill_h - plh) / 2.0, theme::TEXT_STRONG);
-        let chev_col = if pages > 1 { theme::TEXT_SECONDARY } else { theme::alpha(theme::TEXT_MUTED, 0.45) };
+        c.text(font::SEMIBOLD, 12.0, &page_txt, cx - pw / 2.0, pill_y + (pill_h - plh) / 2.0, theme::text_strong());
+        let chev_col = if pages > 1 { theme::text_secondary() } else { theme::alpha(theme::text_muted(), 0.45) };
         let over_prev = pages > 1 && ui.hover(c, pill_x + 2.0, pill_y, 28.0, pill_h);
         let over_next = pages > 1 && ui.hover(c, pill_x + pill_w - 30.0, pill_y, 28.0, pill_h);
-        c.icon(theme::I_CHEVRON_LEFT, 13.0, pill_x + 16.0, pill_y + pill_h / 2.0, if over_prev { theme::TEXT_STRONG } else { chev_col });
-        c.icon(theme::I_CHEVRON_RIGHT, 13.0, pill_x + pill_w - 16.0, pill_y + pill_h / 2.0, if over_next { theme::TEXT_STRONG } else { chev_col });
+        c.icon(theme::I_CHEVRON_LEFT, 13.0, pill_x + 16.0, pill_y + pill_h / 2.0, if over_prev { theme::text_strong() } else { chev_col });
+        c.icon(theme::I_CHEVRON_RIGHT, 13.0, pill_x + pill_w - 16.0, pill_y + pill_h / 2.0, if over_next { theme::text_strong() } else { chev_col });
         let page_clicked = (pages > 1 && ui.clicked(c, "emote:prev", pill_x, pill_y, 32.0, pill_h) && {
             self.change_page(-1, pages);
             true
@@ -358,7 +358,7 @@ impl Wheel {
                     (outer * 0.13).min(24.0),
                     x,
                     y,
-                    if active { theme::TEXT_STRONG } else { theme::TEXT_MUTED },
+                    if active { theme::text_strong() } else { theme::text_muted() },
                 );
             }
             // Small slot number 1..8 cleanly tucked near the outer rim.
@@ -373,7 +373,7 @@ impl Wheel {
                 &num,
                 cx + num_angle.cos() * num_r - nw / 2.0,
                 cy + num_angle.sin() * num_r - nh / 2.0,
-                if active { theme::TEXT_STRONG } else { 0x88A1A1AA },
+                if active { theme::text_strong() } else { 0x88A1A1AA },
             );
         }
 
@@ -400,7 +400,7 @@ impl Wheel {
             };
             let hint = c.ellipsize(font::MEDIUM, 11.5, &hint, c.width() - 32.0);
             let tw = c.text_width(font::MEDIUM, 11.5, &hint);
-            c.text(font::MEDIUM, 11.5, &hint, cx - tw / 2.0, footer + 6.0, theme::TEXT_MUTED);
+            c.text(font::MEDIUM, 11.5, &hint, cx - tw / 2.0, footer + 6.0, theme::text_muted());
         }
 
         if !page_clicked && ui.pressed && self.selected.is_some() {

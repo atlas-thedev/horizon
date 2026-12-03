@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UiConfig {
+    pub onboarding_complete: bool,
+    pub game_theme: Option<super::game_theme::Preference>,
+    pub game_theme_dirty: bool,
+    pub game_theme_account: Option<String>,
     pub custom_title: bool,
     /// Title screen layout: "modern" (3D world + player stage) or "simple" (centered v2.5.75 menu).
     pub title_style: String,
@@ -42,6 +46,10 @@ pub struct UiConfig {
 impl Default for UiConfig {
     fn default() -> Self {
         UiConfig {
+            onboarding_complete: false,
+            game_theme: None,
+            game_theme_dirty: false,
+            game_theme_account: None,
             custom_title: true,
             title_style: "modern".to_owned(),
             custom_servers: true,

@@ -39,9 +39,11 @@ def patch(path, old, new):
 for name in ('native_marks.rs', 'native_logo.png', 'native_logo_plus.png'):
     shutil.copyfile(native / 'packaging/native' / name, RENDER / name)
 
-patch(RENDER / 'lib.rs', 'pub mod font;\n', 'pub mod font;\npub mod native_marks;\n')
-patch(CLIENT / 'client_lib.rs', 'pub mod discord_presence;\n',
-      'pub mod discord_presence;\npub use horizon_client_render::native_marks;\n')
+if 'pub mod native_marks;\n' not in (RENDER / 'lib.rs').read_text(encoding='utf-8'):
+    patch(RENDER / 'lib.rs', 'pub mod font;\n', 'pub mod font;\npub mod native_marks;\n')
+if 'pub use horizon_client_render::native_marks;\n' not in (CLIENT / 'client_lib.rs').read_text(encoding='utf-8'):
+    patch(CLIENT / 'client_lib.rs', 'pub mod discord_presence;\n',
+          'pub mod discord_presence;\npub use horizon_client_render::native_marks;\n')
 
 # The logo glyphs, first in the fonts the mod adds them to; their sheets come from the embedded bitmaps.
 FONT = RENDER / 'font.rs'

@@ -116,6 +116,7 @@ pub struct Stream {
     playing: bool,
     first_at: Instant,
     pub level: f32,
+    gain: f32,
     pub last_packet: Option<Instant>,
 }
 
@@ -131,6 +132,7 @@ impl Stream {
             playing: false,
             first_at: Instant::now(),
             level: 0.0,
+            gain: 1.0,
             last_packet: None,
         })
     }
@@ -250,13 +252,14 @@ fn engine() -> &'static Engine {
 }
 
 /// A frame of somebody's voice came in.
-pub fn push_audio(from: u32, seq: u32, flags: u8, opus: Vec<u8>) {
+pub fn push_audio(from: u32, seq: u32, flags: u8, opus: Vec<u8>, gain: f32) {
     let mut streams = lock(&engine().streams);
     if !streams.contains_key(&from) {
         let Some(s) = Stream::new() else { return };
         streams.insert(from, s);
     }
     if let Some(s) = streams.get_mut(&from) {
+        s.gain = gain;
         s.push(seq, flags, opus);
     }
 }
@@ -765,7 +768,7 @@ fn run() {
                     if w.deafened {
                         continue;
                     }
-                    let g = w.out_volume * cached_volumes.get(sid).copied().unwrap_or(1.0) / 32768.0;
+                    let g = w.out_volume * cached_volumes.get(sid).copied().unwrap_or(1.0) * s.gain / 32768.0;
                     for (m, v) in mix.iter_mut().zip(pcm.iter()) {
                         *m += f32::from(*v) * g;
                     }

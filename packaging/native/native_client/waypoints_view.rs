@@ -158,7 +158,7 @@ impl WaypointsView {
         false
     }
 
-    pub fn draw(&mut self, ui: &mut Ui, c: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
+    pub fn draw(&mut self, ui: &mut Ui, c: &mut Canvas, modules: &mut super::modules::Modules, x: f32, y: f32, w: f32, h: f32) {
         let here = waypoints::here().clone();
         let in_world = here.world.is_some();
         let worlds = waypoints::store().worlds();
@@ -179,13 +179,13 @@ impl WaypointsView {
         } else {
             "Not in a world".into()
         };
-        c.text(font::SEMIBOLD, 14.0, &title, x, y + 2.0, theme::TEXT_STRONG);
+        c.text(font::SEMIBOLD, 14.0, &title, x, y + 2.0, theme::text_strong());
         let hint = if in_world {
             format!("Press {key} to create a waypoint where you stand, hold it to mark the block you look at.")
         } else {
             "Join a world to add waypoints. These are the ones you saved before.".into()
         };
-        c.text(font::MEDIUM, 11.5, &hint, x, y + 24.0, theme::TEXT_MUTED);
+        c.text(font::MEDIUM, 11.5, &hint, x, y + 24.0, theme::text_muted());
         let mut bx = x + w;
         if let Some(wk) = here.world.as_deref() {
             bx -= 114.0;
@@ -202,6 +202,22 @@ impl WaypointsView {
             }
         }
         let mut ty = y + 50.0;
+
+        let mut deaths = modules.get(waypoints_module::ID).is_some_and(|m| m.state.bool("deaths"));
+        let label = "Death points";
+        let label_width = c.text_width(font::MEDIUM, 11.5, label);
+        let label_x = x + w - label_width - 44.0;
+        c.text(font::MEDIUM, 11.5, label, label_x, ty + 5.0, theme::text_secondary());
+        if ui.toggle(c, "waypoints:deaths", x + w - 34.0, ty + 3.0, deaths)
+            && let Some(module) = modules.get_mut(waypoints_module::ID)
+            && let Some(setting) = module.state.settings.iter_mut().find(|setting| setting.id == "deaths")
+            && let super::setting::Kind::Bool { value, .. } = &mut setting.kind
+        {
+            *value = !*value;
+            deaths = *value;
+            modules.changed();
+        }
+        ty += 29.0;
 
         let world_points = world.as_deref().map(|wk| waypoints::store().of(wk)).unwrap_or_default();
         let death_count = world_points.iter().filter(|p| p.death).count();
@@ -254,14 +270,14 @@ impl WaypointsView {
             }
         }
         ty += 38.0;
-        c.fill(x, ty - 8.0, w, 1.0, theme::HAIRLINE);
+        c.fill(x, ty - 8.0, w, 1.0, theme::hairline());
 
         // The list
         if let Some(world) = world {
             let mut rows: Vec<Point> = waypoints::store()
                 .of(&world)
                 .into_iter()
-                .filter(|p| !in_world || self.all_dims || p.dim == dim)
+                .filter(|p| (deaths || !p.death) && (!in_world || self.all_dims || p.dim == dim))
                 .collect();
             if in_world {
                 rows.sort_by(|a, b| sq_dist(a, here.pos, &dim).total_cmp(&sq_dist(b, here.pos, &dim)));
@@ -311,7 +327,7 @@ impl WaypointsView {
         let id = format!("waypoints:row:{}", p.id);
         let over = ui.hover(c, x, y, w, ROW);
         c.round(x, y, w, ROW, 10.0, if over { CARD_HOVER } else { CARD });
-        c.outline(x, y, w, ROW, 10.0, 1.0, theme::HAIRLINE);
+        c.outline(x, y, w, ROW, 10.0, 1.0, theme::hairline());
         let cy = y + ROW / 2.0;
         let col = waypoints::live_color(p, ui.now);
         c.push_alpha(if p.visible { 1.0 } else { 0.45 });
@@ -320,7 +336,7 @@ impl WaypointsView {
         c.icon(waypoints::ICONS[p.icon.min(waypoints::ICONS.len() - 1)], 13.0, x + 28.0, cy, col);
         let tx = x + 54.0;
         let name = c.ellipsize(font::SEMIBOLD, 13.0, &p.name, w - 240.0);
-        c.text(font::SEMIBOLD, 13.0, &name, tx, y + 10.0, theme::TEXT_STRONG);
+        c.text(font::SEMIBOLD, 13.0, &name, tx, y + 10.0, theme::text_strong());
         let mut sub = format!("({}, {}, {})  \u{B7}  {}", p.x, p.y, p.z, waypoints::dimension_name(&p.dim));
         if p.chroma {
             sub.push_str("  \u{B7}  Chroma");
@@ -335,7 +351,7 @@ impl WaypointsView {
             }
         }
         let sub = c.ellipsize(font::MEDIUM, 11.0, &sub, w - 210.0);
-        c.text(font::MEDIUM, 11.0, &sub, tx, y + 30.0, theme::TEXT_MUTED);
+        c.text(font::MEDIUM, 11.0, &sub, tx, y + 30.0, theme::text_muted());
         c.pop_alpha();
 
         // Actions, right to left
@@ -454,13 +470,13 @@ impl WaypointsView {
 
         // Dark glass modal card
         c.round(mx, my, mw, mh, 12.0, MODAL_BG);
-        c.outline(mx, my, mw, mh, 12.0, 1.0, theme::HAIRLINE_STRONG);
+        c.outline(mx, my, mw, mh, 12.0, 1.0, theme::hairline_strong());
 
         // Header
         let heading = if self.editing.is_none() { "Create A Waypoint" } else { "Edit Waypoint" };
         let hw = c.text_width(font::SEMIBOLD, 15.0, heading);
-        c.text(font::SEMIBOLD, 15.0, heading, mx + (mw - hw) / 2.0, my + 14.0, theme::TEXT_STRONG);
-        c.fill(mx + 18.0, my + 44.0, mw - 36.0, 1.0, theme::HAIRLINE);
+        c.text(font::SEMIBOLD, 15.0, heading, mx + (mw - hw) / 2.0, my + 14.0, theme::text_strong());
+        c.fill(mx + 18.0, my + 44.0, mw - 36.0, 1.0, theme::hairline());
 
         let ix = mx + 20.0;
         let iw = mw - 40.0;
@@ -484,7 +500,7 @@ impl WaypointsView {
 
         // Row 3: Color header (label left, swatch + hex right)
         let col_y = my + 138.0;
-        c.text(font::SEMIBOLD, 12.0, "Color", ix, col_y + 4.0, theme::TEXT_STRONG);
+        c.text(font::SEMIBOLD, 12.0, "Color", ix, col_y + 4.0, theme::text_strong());
         let current_argb = self.picker_color();
         let preview_argb = if self.chroma { self.preview_chroma_color(ui.now, current_argb) } else { current_argb };
         let hex_w = 92.0;
@@ -518,11 +534,11 @@ impl WaypointsView {
         // Left column: Chroma, Speed, Type
         let lx = ix;
         let lw = 104.0;
-        c.text(font::MEDIUM, 11.5, "Chroma", lx, py + 4.0, theme::TEXT_SECONDARY);
+        c.text(font::MEDIUM, 11.5, "Chroma", lx, py + 4.0, theme::text_secondary());
         let (chk_x, chk_y) = (lx + lw - 18.0, py + 2.0);
         let over_chk = ui.hover(c, chk_x - 4.0, chk_y - 2.0, 24.0, 22.0);
         c.round(chk_x, chk_y, 18.0, 18.0, 4.0, if self.chroma { CHECK_BLUE } else if over_chk { 0xDD1A1D26 } else { 0xCC111319 });
-        c.outline(chk_x, chk_y, 18.0, 18.0, 4.0, 1.0, if self.chroma { 0x6693C5FD } else { theme::HAIRLINE_STRONG });
+        c.outline(chk_x, chk_y, 18.0, 18.0, 4.0, 1.0, if self.chroma { 0x6693C5FD } else { theme::hairline_strong() });
         if self.chroma {
             c.icon(theme::I_CHECK, 11.0, chk_x + 9.0, chk_y + 9.0, 0xFFFFFFFF);
         }
@@ -532,10 +548,10 @@ impl WaypointsView {
 
         // Speed slider (1..100)
         let spd_y = py + 34.0;
-        c.text(font::MEDIUM, 11.0, "Speed", lx, spd_y, theme::TEXT_MUTED);
+        c.text(font::MEDIUM, 11.0, "Speed", lx, spd_y, theme::text_muted());
         let spd_str = self.chroma_speed.to_string();
         let spd_w = c.text_width(font::SEMIBOLD, 11.0, &spd_str);
-        c.text(font::SEMIBOLD, 11.0, &spd_str, lx + lw - spd_w, spd_y, theme::TEXT_STRONG);
+        c.text(font::SEMIBOLD, 11.0, &spd_str, lx + lw - spd_w, spd_y, theme::text_strong());
         let sl_y = spd_y + 19.0;
         if ui.hover(c, lx, sl_y - 5.0, lw, 16.0) {
             ui.cursor_hand = true;
@@ -555,10 +571,10 @@ impl WaypointsView {
 
         // Type selector (< Wave >)
         let typ_y = py + 76.0;
-        c.text(font::MEDIUM, 11.0, "Type", lx, typ_y, theme::TEXT_MUTED);
+        c.text(font::MEDIUM, 11.0, "Type", lx, typ_y, theme::text_muted());
         let (pill_y, pill_h) = (typ_y + 18.0, 26.0);
         c.round(lx, pill_y, lw, pill_h, 6.0, 0xCC111319);
-        c.outline(lx, pill_y, lw, pill_h, 6.0, 1.0, theme::HAIRLINE);
+        c.outline(lx, pill_y, lw, pill_h, 6.0, 1.0, theme::hairline());
         if ui.clicked(c, "wp:type:prev", lx, pill_y, 22.0, pill_h) {
             self.chroma_type = (self.chroma_type + waypoints::CHROMA_TYPES.len() - 1) % waypoints::CHROMA_TYPES.len();
         }
@@ -570,19 +586,19 @@ impl WaypointsView {
             11.0,
             lx + 11.0,
             pill_y + pill_h / 2.0,
-            if ui.hover(c, lx, pill_y, 22.0, pill_h) { theme::TEXT_STRONG } else { theme::TEXT_MUTED },
+            if ui.hover(c, lx, pill_y, 22.0, pill_h) { theme::text_strong() } else { theme::text_muted() },
         );
         c.icon(
             theme::I_CHEVRON_RIGHT,
             11.0,
             lx + lw - 11.0,
             pill_y + pill_h / 2.0,
-            if ui.hover(c, lx + lw - 22.0, pill_y, 22.0, pill_h) { theme::TEXT_STRONG } else { theme::TEXT_MUTED },
+            if ui.hover(c, lx + lw - 22.0, pill_y, 22.0, pill_h) { theme::text_strong() } else { theme::text_muted() },
         );
         let type_label = waypoints::CHROMA_TYPES[self.chroma_type];
         let tlw = c.text_width(font::SEMIBOLD, 11.0, type_label);
         let tlh = c.line_height(font::SEMIBOLD, 11.0);
-        c.text(font::SEMIBOLD, 11.0, type_label, lx + (lw - tlw) / 2.0, pill_y + (pill_h - tlh) / 2.0, theme::TEXT_STRONG);
+        c.text(font::SEMIBOLD, 11.0, type_label, lx + (lw - tlw) / 2.0, pill_y + (pill_h - tlh) / 2.0, theme::text_strong());
 
         // Right-anchored layout for Presets, Alpha, Hue, and 2D SV box
         let (pre_size, pre_gap) = (17.0f32, 4.0f32);
@@ -633,7 +649,7 @@ impl WaypointsView {
         for i in 0..6 {
             c.gradient_v(hue_x, py + i as f32 * seg_h, bar_w, seg_h + 0.5, HUE_STOPS[i], HUE_STOPS[i + 1]);
         }
-        c.outline(hue_x, py, bar_w, ph, 2.0, 1.0, theme::HAIRLINE_STRONG);
+        c.outline(hue_x, py, bar_w, ph, 2.0, 1.0, theme::hairline_strong());
         let hy = py + self.hue * ph;
         c.round(hue_x - 2.0, hy - 2.5, bar_w + 4.0, 5.0, 2.0, 0xFFFFFFFF);
         c.outline(hue_x - 2.0, hy - 2.5, bar_w + 4.0, 5.0, 2.0, 1.0, 0xCC000000);
@@ -652,7 +668,7 @@ impl WaypointsView {
         draw_checker(c, alp_x, py, bar_w, ph, 4.5);
         let opaque_rgb = waypoints::hsv_to_argb(self.hue, self.sat, self.val, 255);
         c.gradient_v(alp_x, py, bar_w, ph, opaque_rgb, opaque_rgb & 0x00FF_FFFF);
-        c.outline(alp_x, py, bar_w, ph, 2.0, 1.0, theme::HAIRLINE_STRONG);
+        c.outline(alp_x, py, bar_w, ph, 2.0, 1.0, theme::hairline_strong());
         let ay = py + (1.0 - self.alpha) * ph;
         c.round(alp_x - 2.0, ay - 2.5, bar_w + 4.0, 5.0, 2.0, 0xFFFFFFFF);
         c.outline(alp_x - 2.0, ay - 2.5, bar_w + 4.0, 5.0, 2.0, 1.0, 0xCC000000);
@@ -688,7 +704,7 @@ impl WaypointsView {
         }
 
         // Footer hairline + Back (left) + SAVE (right)
-        c.fill(mx + 18.0, my + 300.0, mw - 36.0, 1.0, theme::HAIRLINE);
+        c.fill(mx + 18.0, my + 300.0, mw - 36.0, 1.0, theme::hairline());
         let foot_y = my + 311.0;
         if ui.button(c, "wp:back", ix, foot_y, 44.0, 30.0, "", theme::I_ARROW_LEFT, ui::BTN_GLASS) {
             return true;
@@ -789,8 +805,8 @@ impl WaypointsView {
         let (nx, ny) = (x + (w - tw) / 2.0, y + h - lh - 16.0);
         c.push_alpha(a);
         c.round(nx - 14.0, ny - 8.0, tw + 28.0, lh + 16.0, 10.0, 0xE6101114);
-        c.outline(nx - 14.0, ny - 8.0, tw + 28.0, lh + 16.0, 10.0, 1.0, theme::HAIRLINE_STRONG);
-        c.text(font::MEDIUM, 11.5, &text, nx, ny, theme::TEXT_STRONG);
+        c.outline(nx - 14.0, ny - 8.0, tw + 28.0, lh + 16.0, 10.0, 1.0, theme::hairline_strong());
+        c.text(font::MEDIUM, 11.5, &text, nx, ny, theme::text_strong());
         c.pop_alpha();
     }
 }
@@ -857,20 +873,20 @@ fn world_name(key: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 fn chip(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, label: &str, on: bool) -> bool {
     let over = ui.hover(c, x, y, w, 28.0);
-    c.round(x, y, w, 28.0, 14.0, if on { 0x33FFFFFF } else if over { theme::SUBTLE_HOVER } else { 0x14FFFFFF });
+    c.round(x, y, w, 28.0, 14.0, if on { 0x33FFFFFF } else if over { theme::subtle_hover() } else { 0x14FFFFFF });
     if on {
-        c.outline(x, y, w, 28.0, 14.0, 1.0, theme::HAIRLINE_STRONG);
+        c.outline(x, y, w, 28.0, 14.0, 1.0, theme::hairline_strong());
     }
     let tw = c.text_width(font::MEDIUM, 11.5, label);
     let lh = c.line_height(font::MEDIUM, 11.5);
-    c.text(font::MEDIUM, 11.5, label, x + (w - tw) / 2.0, y + (28.0 - lh) / 2.0, if on { theme::TEXT_STRONG } else { theme::TEXT_SECONDARY });
+    c.text(font::MEDIUM, 11.5, label, x + (w - tw) / 2.0, y + (28.0 - lh) / 2.0, if on { theme::text_strong() } else { theme::text_secondary() });
     ui.clicked(c, id, x, y, w, 28.0)
 }
 
 fn empty(c: &mut Canvas, x: f32, y: f32, w: f32, title: &str, sub: &str) {
-    c.icon(theme::I_MAP_PIN, 30.0, x + w / 2.0, y + 30.0, theme::TEXT_MUTED);
+    c.icon(theme::I_MAP_PIN, 30.0, x + w / 2.0, y + 30.0, theme::text_muted());
     let tw = c.text_width(font::SEMIBOLD, 14.0, title);
-    c.text(font::SEMIBOLD, 14.0, title, x + (w - tw) / 2.0, y + 60.0, theme::TEXT_STRONG);
+    c.text(font::SEMIBOLD, 14.0, title, x + (w - tw) / 2.0, y + 60.0, theme::text_strong());
     let sw = c.text_width(font::MEDIUM, 11.5, sub);
-    c.text(font::MEDIUM, 11.5, sub, x + (w - sw) / 2.0, y + 84.0, theme::TEXT_MUTED);
+    c.text(font::MEDIUM, 11.5, sub, x + (w - sw) / 2.0, y + 84.0, theme::text_muted());
 }

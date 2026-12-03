@@ -157,11 +157,7 @@ patch(MENU,
       '            );\n',
       '            if super::native_client::native_title_active(title) {\n'
       '                let who = self.options.as_ref().map_or_else(|| "Player".into(), |o| o.player_name());\n'
-      '                let logo_width = batch.width.ceil();\n'
       '                super::native_client::native_title_background(batch);\n'
-      '                if matches!(title.mode, horizon_client::title::Mode::Main) && super::native_client::native_title_wants_logo() {\n'
-      '                    horizon_client::title::draw_logo(&gui.atlas, batch, logo_width);\n'
-      '                }\n'
       '                super::native_client::native_title_frame(batch, title, &who, &gui.atlas, items, &mut self.menu.clipboard);\n'
       '            } else {\n'
       '                title.draw_with_items(\n'
@@ -210,11 +206,7 @@ patch(GAME, title_open +
       title_open +
       '                if native_client::native_title_active(title) {\n'
       '                    let who = self.options.player_name();\n'
-      '                    let logo_width = batch.width.ceil();\n'
       '                    native_client::native_title_background(&mut batch);\n'
-      '                    if matches!(title.mode, horizon_client::title::Mode::Main) && native_client::native_title_wants_logo() {\n'
-      '                        horizon_client::title::draw_logo(&self.gui.atlas, &mut batch, logo_width);\n'
-      '                    }\n'
       '                    native_client::native_title_frame(&mut batch, title, &who, &self.gui.atlas, Some(&self.pack.item_renderer), &mut self.clipboard);\n'
       '                } else {\n'
       '                    title.draw_with_items(\n'
@@ -251,9 +243,6 @@ patch(GAME,
       '            return;\n'
       '        }\n')
 
-# The Native title leaves the game's panorama and Minecraft logo as they are: the logo is drawn by the game.
-patch(CLIENT / 'title.rs', '\nfn draw_logo(atlas: &HudAtlas, batch: &mut HudBatch, w: f32) {\n',
-      '\npub fn draw_logo(atlas: &HudAtlas, batch: &mut HudBatch, w: f32) {\n')
 # The Native server list pings the servers Native features the way the game pings its own list.
 patch(CLIENT / 'multiplayer.rs', '\nfn ping_all(servers: &[ServerEntry], pings: &Pings, icons: &Icons, file: &Path) {\n',
       '\npub fn ping_all(servers: &[ServerEntry], pings: &Pings, icons: &Icons, file: &Path) {\n')
@@ -371,6 +360,12 @@ patch(root / 'crates/horizon-client-render/src/auth.rs',
 lang = root / 'crates/horizon-client/assets/horizon/lang/en_us.json'
 labels = json.loads(lang.read_text(encoding='utf-8'))
 labels['native.ui.restore'] = 'Use Native UI'
+for key, label in {
+    'tag': 'QUEST', 'owned': 'Owned', 'minutes': 'min', 'join': 'Join',
+    'claimed': 'Reward claimed', 'sign_in': 'Sign in with Native', 'claim': 'Claim reward',
+    'claim_this': 'Claim this reward', 'link': 'Link Discord', 'copy': 'Copy', 'ends_in': 'Ends in',
+}.items():
+    labels[f'native.quest.{key}'] = label
 for key, label in {
     'title': 'Accounts',
     'switch_account': 'Switch account',

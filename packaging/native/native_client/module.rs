@@ -51,6 +51,7 @@ pub struct GameView {
     pub speed: f32,
     pub ping: i32,
     pub server: Option<String>,
+    pub nearby_world: Option<(String, i64)>,
     pub cps_left: u32,
     pub cps_right: u32,
     pub mem_used: u64,
@@ -233,7 +234,7 @@ impl Hud {
             return;
         }
         c.round(x, y, w, h, 6.0 * s, theme::alpha(0xFF08090C, a));
-        c.outline(x, y, w, h, 6.0 * s, 1.0, theme::alpha(theme::HAIRLINE, (a * 1.6).min(1.0)));
+        c.outline(x, y, w, h, 6.0 * s, 1.0, theme::alpha(theme::hairline(), (a * 1.6).min(1.0)));
     }
 
     /// Corner brackets around a module (Brackets style).
@@ -368,6 +369,7 @@ pub struct ModuleState {
     pub favorite: bool,
     pub default_enabled: bool,
     pub toggle_key: Setting,
+    pub icon_color: Setting,
     pub settings: Vec<Setting>,
     pub hud: Option<Hud>,
 }
@@ -388,14 +390,19 @@ impl ModuleState {
     pub fn color(&self, id: &str) -> u32 {
         self.setting(id).map_or(0xFFFFFFFF, Setting::as_color)
     }
+    pub fn icon_tint(&self) -> Option<u32> {
+        (!self.icon_color.is_default()).then(|| self.icon_color.as_color())
+    }
     /// Every setting, the toggle binding and shared appearance included (what is saved).
     pub fn all_settings(&self) -> impl Iterator<Item = &Setting> {
         std::iter::once(&self.toggle_key)
+            .chain(std::iter::once(&self.icon_color))
             .chain(self.settings.iter())
             .chain(self.hud.iter().flat_map(|h| h.appearance.iter()))
     }
     pub fn all_settings_mut(&mut self) -> impl Iterator<Item = &mut Setting> {
         std::iter::once(&mut self.toggle_key)
+            .chain(std::iter::once(&mut self.icon_color))
             .chain(self.settings.iter_mut())
             .chain(self.hud.iter_mut().flat_map(|h| h.appearance.iter_mut()))
     }
@@ -430,6 +437,7 @@ impl Module {
                 favorite: false,
                 default_enabled: enabled,
                 toggle_key: Setting::binding(),
+                icon_color: Setting::color("iconColor", "Module icon color", 0xFFFFFFFF),
                 settings,
                 hud,
             },

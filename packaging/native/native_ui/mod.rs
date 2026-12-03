@@ -8,6 +8,7 @@
 //! (fonts, logo, backgrounds, emoji) into `assets/`.
 
 pub mod atlas;
+pub mod brand;
 pub mod canvas;
 pub mod font;
 pub mod icons;
@@ -32,6 +33,7 @@ pub mod assets {
     pub const POPPINS_BOLD: &[u8] = include_bytes!("assets/Poppins-Bold.ttf");
     pub const LUCIDE: &[u8] = include_bytes!("assets/lucide.ttf");
     pub const MODULE_ICONS: &[u8] = include_bytes!("assets/native-modules.ttf");
+    pub const COIN: &[u8] = include_bytes!("assets/coin-64.png");
     pub const LOGO: &[u8] = include_bytes!("assets/logo.png");
     /// Full-colour icons (packaging/native/icons/color): the Emotes button and the four marker pins.
     pub const ICON_EMOTES: &[u8] = include_bytes!("assets/icon-emotes.png");
@@ -76,6 +78,7 @@ mod tests {
     fn every_bundled_file_decodes() {
         for (name, bytes) in [
             ("logo", assets::LOGO),
+            ("coin", assets::COIN),
             ("bg1", assets::BACKGROUND),
             ("bg1-8", assets::BACKGROUNDS),
             ("hudbg", assets::HUD_BACKGROUND),

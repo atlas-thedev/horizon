@@ -9,7 +9,7 @@
 //! (`horizon_client::native_skins`), so the directory registers its lookup
 //! with [`set_lookup`] when it starts. Until then no name is marked.
 
-use crate::text::Text;
+use crate::text::{Span, Style, Text};
 use std::sync::OnceLock;
 
 /// U+10FFFD: the last code point of the last private-use plane. Server
@@ -26,10 +26,94 @@ const LOGO_PLUS: &[u8] = include_bytes!("native_logo_plus.png");
 pub type Lookup = fn(&str, Option<u128>) -> Option<bool>;
 
 static LOOKUP: OnceLock<Lookup> = OnceLock::new();
+type StyleLookup = fn(&str, Option<u128>) -> Option<NameStyle>;
+static STYLE_LOOKUP: OnceLock<StyleLookup> = OnceLock::new();
+
+/// The same name options accepted by the Java mod, from a verified directory row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NameStyle {
+    nickname: Option<String>,
+    icon: Option<char>,
+    color: Option<u32>,
+}
+
+impl NameStyle {
+    pub fn read(value: &serde_json::Value) -> Option<Self> {
+        let nickname = value["nickname"].as_str().filter(|s| {
+            !s.trim().is_empty() && s.chars().count() <= 24
+                && s.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '.' | '\'' | '-' | '\u{0300}'..='\u{036f}'))
+        }).map(str::to_owned);
+        let icon = match value["icon"].as_str().unwrap_or_default() {
+            "star" => Some('★'),
+            "sparkle" => Some('✦'),
+            "heart" => Some('♥'),
+            "diamond" => Some('◇'),
+            "music" => Some('♪'),
+            "club" => Some('♣'),
+            _ => None,
+        };
+        let color = match value["color"].as_str().unwrap_or_default() {
+            "#FFFFFF" => Some(0xFFFFFF),
+            "#FF5555" => Some(0xFF5555),
+            "#FFAA00" => Some(0xFFAA00),
+            "#FFFF55" => Some(0xFFFF55),
+            "#55FF55" => Some(0x55FF55),
+            "#55FFFF" => Some(0x55FFFF),
+            "#5555FF" => Some(0x5555FF),
+            "#FF55FF" => Some(0xFF55FF),
+            _ => None,
+        };
+        (nickname.is_some() || icon.is_some() || color.is_some()).then_some(Self { nickname, icon, color })
+    }
+
+    pub fn label(&self, name: &str) -> String {
+        let name = self.nickname.as_deref().unwrap_or(name);
+        self.icon.map_or_else(|| name.into(), |icon| format!("{icon} {name}"))
+    }
+
+    pub fn color(&self) -> Option<u32> {
+        self.color
+    }
+
+    fn apply(&self, shown: Text, name: &str) -> Text {
+        let name_lower = name.to_ascii_lowercase();
+        let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+        let mut spans = shown.into_spans();
+        let found = spans.iter().enumerate().find_map(|(i, span)| {
+            span.text.to_ascii_lowercase().match_indices(&name_lower).find_map(|(start, _)| {
+                let end = start + name.len();
+                let whole = (start == 0 || !word(span.text.as_bytes()[start - 1]))
+                    && (end == span.text.len() || !word(span.text.as_bytes()[end]));
+                whole.then_some((i, start, end))
+            })
+        });
+        if let Some((i, start, end)) = found {
+            let span = &spans[i];
+            let mut styled = span.with_text(self.label(&span.text[start..end]));
+            styled.style.color = self.color.or(styled.style.color);
+            let mut replacement = Vec::new();
+            if start != 0 {
+                replacement.push(span.with_text(&span.text[..start]));
+            }
+            replacement.push(styled);
+            if end != span.text.len() {
+                replacement.push(span.with_text(&span.text[end..]));
+            }
+            spans.splice(i..=i, replacement);
+        } else {
+            spans.push(Span::new(format!(" {}", self.label(name)), Style { color: self.color, ..Style::default() }));
+        }
+        Text::from_spans(spans)
+    }
+}
 
 /// Called once by the skin directory.
 pub fn set_lookup(lookup: Lookup) {
     let _ = LOOKUP.set(lookup);
+}
+
+pub fn set_style_lookup(lookup: StyleLookup) {
+    let _ = STYLE_LOOKUP.set(lookup);
 }
 
 /// The mark for a player, if they play from Native.
@@ -41,6 +125,13 @@ pub fn mark(name: &str, id: Option<u128>) -> Option<char> {
 /// `NameTags.decorate`: the logo and a space, then the name as shown.
 pub fn marked(shown: Text, name: &str, id: Option<u128>) -> Text {
     match mark(name, id) {
+        Some(GLYPH_PLUS) => {
+            let shown = match STYLE_LOOKUP.get().and_then(|lookup| lookup(name, id)) {
+                Some(style) => style.apply(shown, name),
+                None => shown,
+            };
+            Text::literal(format!("{GLYPH_PLUS} ")).append(shown)
+        }
         Some(glyph) => Text::literal(format!("{glyph} ")).append(shown),
         None => shown,
     }
@@ -92,5 +183,17 @@ mod tests {
         assert_eq!(providers.len(), 2);
         assert_eq!(providers[0]["chars"][0], GLYPH.to_string());
         assert_eq!(providers[1]["chars"][0], GLYPH_PLUS.to_string());
+    }
+
+    #[test]
+    fn native_plus_styles_the_username_without_replacing_the_server_rank() {
+        let shown = Text::colored("[VIP] ", 0x55FF55).append(Text::literal("Player ♦"));
+        let input = serde_json::json!({ "nickname": "New Name", "icon": "star", "color": "#55FFFF" });
+        let styled = NameStyle::read(&input).unwrap().apply(shown, "Player");
+        let spans = styled.into_spans();
+        assert_eq!(spans.iter().map(|span| span.text.as_str()).collect::<String>(), "[VIP] ★ New Name ♦");
+        assert_eq!(spans[0].style.color, Some(0x55FF55));
+        assert_eq!(spans.iter().find(|span| span.text == "★ New Name").unwrap().style.color, Some(0x55FFFF));
+        assert!(NameStyle::read(&serde_json::json!({"nickname": "§cName", "color": "#123456", "icon": "made-up"})).is_none());
     }
 }

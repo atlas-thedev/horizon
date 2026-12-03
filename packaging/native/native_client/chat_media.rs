@@ -7,7 +7,7 @@ use super::net;
 use horizon_client::native_ui::Image;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// A picture is shrunk to this width when it is wider.
 const MAX_WIDTH: u32 = 640;
@@ -52,19 +52,39 @@ enum Slot {
     Ready(Arc<Media>),
 }
 
+#[derive(Default)]
 struct Cache {
+    generation: u64,
     map: HashMap<String, Slot>,
     order: VecDeque<String>,
+    locals: HashMap<String, Arc<Media>>,
 }
 
-fn cache() -> &'static Mutex<Cache> {
+fn cache() -> MutexGuard<'static, Cache> {
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(Cache { map: HashMap::new(), order: VecDeque::new() }))
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let generation = net::generation();
+    if cache.generation != generation {
+        *cache = Cache { generation, ..Default::default() };
+    }
+    cache
 }
 
-fn locals() -> &'static Mutex<HashMap<String, Arc<Media>>> {
-    static LOCALS: OnceLock<Mutex<HashMap<String, Arc<Media>>>> = OnceLock::new();
-    LOCALS.get_or_init(Default::default)
+pub fn relay_path(url: &str) -> Option<&str> {
+    let path = if url.starts_with('/') {
+        url
+    } else {
+        let (_, after_scheme) = url.split_once("://")?;
+        &after_scheme[after_scheme.find('/')?..]
+    };
+    let path = path.split(['?', '#']).next()?;
+    let (thread, file) = path.strip_prefix("/v1/mod/relay-media/")?.split_once('/')?;
+    let (id, ext) = file.split_once('.')?;
+    (!thread.is_empty()
+        && thread.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        && !id.is_empty()
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && matches!(ext, "png" | "jpg" | "jpeg" | "gif")).then_some(path)
 }
 
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
@@ -80,7 +100,7 @@ fn media_dir() -> Option<std::path::PathBuf> {
 
 fn normalize_target(url: &str, api: &str) -> String {
     let mut target = url.to_owned();
-    if target.contains("giphy.com") {
+    if public_host(url).is_some_and(|host| host.ends_with(".giphy.com")) {
         target = target.replace("/giphy.gif", "/200w.gif");
     }
     if target.starts_with('/') && !api.is_empty() {
@@ -147,24 +167,38 @@ fn prune_disk(dir: &std::path::Path) {
     }
 }
 
-/// Persists bytes of an uploaded picture under its server URL so reopening never re-downloads it.
-pub fn remember(url: &str, api: &str, bytes: Vec<u8>) {
-    if url.is_empty() || bytes.is_empty() || !allowed(url, api) {
+fn is_gif(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")
+}
+
+/// Reuse an acknowledged upload under its final message URL for this account.
+pub fn remember(url: &str, local_key: &str, generation: u64, bytes: &[u8]) {
+    if relay_path(url).is_none() || is_gif(bytes) || net::generation() != generation {
         return;
     }
-    let target = normalize_target(url, api);
-    let _ = std::thread::Builder::new().name("Native media save".into()).spawn(move || {
-        write_disk(&target, &bytes);
-    });
+    let media = local(local_key).unwrap_or_else(|| Arc::new(decode(bytes)));
+    let mut c = cache();
+    if !media.failed && c.generation == generation {
+        if !c.map.contains_key(url) {
+            reserve(&mut c, url);
+        }
+        c.map.insert(url.to_owned(), Slot::Ready(media));
+    }
+}
+
+fn public_host(url: &str) -> Option<&str> {
+    let authority = url.strip_prefix("https://")?.split(['/', '?', '#']).next()?;
+    (!authority.contains('@')).then_some(authority)
 }
 
 /// Only Native uploads and Giphy are ever fetched.
 pub fn allowed(url: &str, api: &str) -> bool {
-    if url.contains("/v1/social/media/") || (!api.is_empty() && url.starts_with(api)) {
-        return true;
+    if relay_path(url).is_some() || url.starts_with("/v1/social/media/") {
+        return net::api_allowed(api);
     }
-    let https = url.starts_with("https://") || url.starts_with("http://");
-    https && (url.contains("giphy.com/") || url.contains(".nativelaunch.net/"))
+    let api = api.trim_end_matches('/');
+    (net::api_allowed(api) && url.strip_prefix(api).is_some_and(|rest| rest.starts_with('/')))
+        || public_host(url).is_some_and(|host| host.ends_with(".giphy.com") || host.ends_with(".nativelaunch.net"))
 }
 
 fn decode(bytes: &[u8]) -> Media {
@@ -190,31 +224,45 @@ fn decode(bytes: &[u8]) -> Media {
 /// A picture the player just pasted, shown while it uploads.
 pub fn put_local(key: &str, bytes: Vec<u8>) {
     let key = key.to_owned();
+    let generation = net::generation();
     let _ = std::thread::Builder::new().name("Native media".into()).spawn(move || {
         let media = decode(&bytes);
-        let mut l = locals().lock().unwrap_or_else(|e| e.into_inner());
-        if l.len() > 16 {
-            l.clear();
+        let mut cache = cache();
+        if cache.generation != generation {
+            return;
         }
-        l.insert(key, Arc::new(media));
+        if cache.locals.len() >= 16 {
+            cache.locals.clear();
+        }
+        cache.locals.insert(key, Arc::new(media));
     });
 }
 
 pub fn local(key: &str) -> Option<Arc<Media>> {
-    locals().lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned()
+    cache().locals.get(key).cloned()
 }
 
 /// The picture for a URL if it is already cached (or loading); never starts a download.
 pub fn peek(url: &str) -> Option<Arc<Media>> {
-    match cache().lock().unwrap_or_else(|e| e.into_inner()).map.get(url) {
+    match cache().map.get(url) {
         Some(Slot::Ready(m)) => Some(m.clone()),
         _ => None,
     }
 }
 
+fn reserve(cache: &mut Cache, url: &str) {
+    while cache.order.len() >= 80 {
+        if let Some(old) = cache.order.pop_front() {
+            cache.map.remove(&old);
+        }
+    }
+    cache.map.insert(url.to_owned(), Slot::Loading);
+    cache.order.push_back(url.to_owned());
+}
+
 /// The picture for a URL; `None` while it loads (the first call starts it). Never blocks.
 pub fn get(url: &str, api: &str) -> Option<Arc<Media>> {
-    let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = cache();
     match c.map.get(url) {
         Some(Slot::Ready(m)) => return Some(m.clone()),
         Some(Slot::Loading) => return None,
@@ -222,61 +270,60 @@ pub fn get(url: &str, api: &str) -> Option<Arc<Media>> {
     }
     if !allowed(url, api) {
         let m = Arc::new(Media::failed());
-        c.map.insert(url.to_owned(), Slot::Ready(m.clone()));
         return Some(m);
     }
     if IN_FLIGHT.load(Ordering::Relaxed) >= 3 {
         return None;
     }
-    while c.order.len() >= 80 {
-        if let Some(old) = c.order.pop_front() {
-            c.map.remove(&old);
-        }
+    let private = relay_path(url);
+    let ticket = if private.is_some() { Some(net::ticket()?) } else { None };
+    let generation = c.generation;
+    if net::generation() != generation {
+        return None;
     }
-    c.map.insert(url.to_owned(), Slot::Loading);
-    c.order.push_back(url.to_owned());
-    drop(c);
-    let target = normalize_target(url, api);
+    reserve(&mut c, url);
     IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
+    drop(c);
+    let target = private.map_or_else(|| normalize_target(url, api), |path| format!("{}{path}", api.trim_end_matches('/')));
+    let disk = private.is_none() && !target.split(['?', '#']).next().is_some_and(|path| path.to_ascii_lowercase().ends_with(".gif"));
     let url = url.to_owned();
     let spawned = std::thread::Builder::new().name("Native media".into()).spawn({
         let url = url.clone();
         move || {
-            let media = if let Some(cached) = read_disk(&target) {
-                let m = decode(&cached);
-                if !m.failed {
-                    m
-                } else {
-                    match net::get_bytes(&target, None, 10 * 1024 * 1024) {
-                        Ok(b) => {
-                            let m = decode(&b);
-                            if !m.failed {
-                                write_disk(&target, &b);
-                            }
-                            m
-                        }
-                        Err(_) => Media::failed(),
-                    }
-                }
-            } else {
-                match net::get_bytes(&target, None, 10 * 1024 * 1024) {
+            let cached = disk.then(|| read_disk(&target)).flatten()
+                .filter(|bytes| !is_gif(bytes))
+                .map(|bytes| decode(&bytes))
+                .filter(|media| !media.failed);
+            let media = cached.unwrap_or_else(|| {
+                let download = match ticket.as_deref() {
+                    Some(ticket) => net::get_private_media(&target, ticket, 10 * 1024 * 1024),
+                    None => net::get_bytes(&target, None, 10 * 1024 * 1024),
+                };
+                match download {
                     Ok(b) => {
                         let m = decode(&b);
-                        if !m.failed {
+                        if disk && !m.failed && !is_gif(&b) {
                             write_disk(&target, &b);
                         }
                         m
                     }
                     Err(_) => Media::failed(),
                 }
-            };
-            cache().lock().unwrap_or_else(|e| e.into_inner()).map.insert(url, Slot::Ready(Arc::new(media)));
+            });
+            let mut c = cache();
+            if c.generation == generation && matches!(c.map.get(&url), Some(Slot::Loading)) {
+                c.map.insert(url, Slot::Ready(Arc::new(media)));
+            }
             IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
         }
     });
     if spawned.is_err() {
         IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
-        cache().lock().unwrap_or_else(|e| e.into_inner()).map.remove(&url);
+        let mut c = cache();
+        if c.generation == generation {
+            c.map.remove(&url);
+            c.order.retain(|entry| entry != &url);
+        }
     }
     None
 }
@@ -292,6 +339,16 @@ mod tests {
         assert!(allowed("https://media2.giphy.com/media/abc/giphy.gif", api));
         assert!(!allowed("https://evil.example/a.png", api));
         assert!(!allowed("ftp://media.giphy.com/a.gif", api));
+    }
+
+    #[test]
+    fn private_path_recognizes_the_attachment_without_the_original_host() {
+        let path = "/v1/mod/relay-media/dm_3-ab/174.jpg";
+        assert_eq!(relay_path(path), Some(path));
+        assert_eq!(relay_path("https://old.example/v1/mod/relay-media/dm_3-ab/174.jpg?x=1"), Some(path));
+        assert_eq!(relay_path("/v1/mod/relay-media/../174.jpg"), None);
+        assert_eq!(relay_path("/v1/mod/relay-media/dm_3-ab/174.jpg/secret"), None);
+        assert!(!allowed(path, "https://evil.example"));
     }
 
     #[test]

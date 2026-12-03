@@ -319,7 +319,7 @@ impl TitleAccounts {
             &name,
             x + 37.0,
             text_y,
-            theme::TEXT_STRONG,
+            theme::text_strong(),
         );
         let chevron = if self.panel == Panel::Dropdown {
             theme::I_CHEVRON_UP
@@ -331,7 +331,7 @@ impl TitleAccounts {
             12.0,
             x + w - 14.0,
             y + CHIP_HEIGHT / 2.0,
-            theme::TEXT_SECONDARY,
+            theme::text_secondary(),
         );
         if over && !self.is_open() {
             ui.tip(&tr("title"));
@@ -366,14 +366,14 @@ impl TitleAccounts {
         c.push_alpha(self.dropdown_motion);
         c.shadow(x, y + 4.0, w, h, 13.0, 21.0, 0xA4000000);
         c.round(x, y, w, h, 13.0, PANEL_BG);
-        c.outline(x, y, w, h, 13.0, 1.0, theme::HAIRLINE_STRONG);
+        c.outline(x, y, w, h, 13.0, 1.0, theme::hairline_strong());
         c.text(
             font::SEMIBOLD,
             12.0,
             &tr("switch_account"),
             x + 14.0,
             y + 11.0,
-            theme::TEXT_SECONDARY,
+            theme::text_secondary(),
         );
         let (left, inner, list_top) = (x + 8.0, w - 16.0, y + 34.0);
         let delta = self.scroll.begin(ui, c, left, list_top, inner, rows);
@@ -403,12 +403,12 @@ impl TitleAccounts {
                 &note,
                 left + 6.0,
                 list_top + 12.0,
-                theme::TEXT_SECONDARY,
+                theme::text_secondary(),
             );
         }
         self.scroll.end(ui, c, self.accounts.len() as f32 * ROW);
         let bar = list_top + rows + 5.0;
-        c.fill(left + 4.0, bar - 3.0, inner - 8.0, 1.0, theme::HAIRLINE);
+        c.fill(left + 4.0, bar - 3.0, inner - 8.0, 1.0, theme::hairline());
         if let Some(account) = self.selected.clone() {
             let confirm = if account.sign_in_required {
                 "sign_in"
@@ -483,7 +483,7 @@ impl TitleAccounts {
         );
         c.push_alpha(self.modal_motion);
         super::menu::panel(c, x, y, w, h);
-        c.round(x + 18.0, y + 18.0, 36.0, 36.0, 10.0, theme::SUBTLE);
+        c.round(x + 18.0, y + 18.0, 36.0, 36.0, 10.0, theme::subtle());
         let storage = if self.bridge.is_some() {
             "shared"
         } else {
@@ -495,7 +495,7 @@ impl TitleAccounts {
                 17.0,
                 x + 36.0,
                 y + 36.0,
-                theme::TEXT_STRONG,
+                theme::text_strong(),
             );
             ("offline_account", "offline_help")
         } else if self.native_form {
@@ -510,7 +510,7 @@ impl TitleAccounts {
                 17.0,
                 x + 36.0,
                 y + 36.0,
-                theme::TEXT_STRONG,
+                theme::text_strong(),
             );
             ("add_account", storage)
         };
@@ -520,7 +520,7 @@ impl TitleAccounts {
             &tr(heading),
             x + 65.0,
             y + 16.0,
-            theme::TEXT_STRONG,
+            theme::text_strong(),
         );
         let description = c.ellipsize(font::REGULAR, 11.5, &tr(description), w - 110.0);
         c.text(
@@ -529,7 +529,7 @@ impl TitleAccounts {
             &description,
             x + 65.0,
             y + 43.0,
-            theme::TEXT_SECONDARY,
+            theme::text_secondary(),
         );
         if ui.button(
             c,
@@ -559,7 +559,7 @@ impl TitleAccounts {
                 &tr("username"),
                 left,
                 start,
-                theme::TEXT_SECONDARY,
+                theme::text_secondary(),
             );
             let before = self.username.value();
             let entered = ui.interactive
@@ -578,14 +578,14 @@ impl TitleAccounts {
                 self.status.clear();
             }
             if !ui.interactive {
-                c.round(left, start + 20.0, inner, 36.0, 10.0, theme::SUBTLE);
+                c.round(left, start + 20.0, inner, 36.0, 10.0, theme::subtle());
                 c.text(
                     font::REGULAR,
                     13.0,
                     &value,
                     left + 12.0,
                     start + 30.0,
-                    theme::TEXT_STRONG,
+                    theme::text_strong(),
                 );
             }
             let bar = start + 72.0;
@@ -694,7 +694,7 @@ impl TitleAccounts {
             &tr("login"),
             x,
             y,
-            theme::TEXT_SECONDARY,
+            theme::text_secondary(),
         );
         let next = ui.interactive && self.login.draw(ui, c, x, y + 18.0, w, 34.0, "", 13.0);
         c.text(
@@ -703,7 +703,7 @@ impl TitleAccounts {
             &tr("password"),
             x,
             y + 59.0,
-            theme::TEXT_SECONDARY,
+            theme::text_secondary(),
         );
         let entered = ui.interactive && self.password.draw(ui, c, x, y + 77.0, w, 34.0, "", 13.0);
         if next || (ui.interactive && ui.key(ui::KEY_TAB)) {
@@ -756,7 +756,7 @@ impl TitleAccounts {
         } else {
             "—"
         };
-        c.round(x, y, w, 43.0, 10.0, theme::SUBTLE);
+        c.round(x, y, w, 43.0, 10.0, theme::subtle());
         let tw = c.text_width(font::BOLD, 22.0, code);
         c.text(
             font::BOLD,
@@ -764,7 +764,7 @@ impl TitleAccounts {
             code,
             x + (w - tw) / 2.0,
             y + 7.0,
-            theme::TEXT_STRONG,
+            theme::text_strong(),
         );
         draw_status(c, &self.microsoft_url, x, y + 48.0, w);
         if ui.button(
@@ -843,7 +843,7 @@ impl TitleAccounts {
         };
         c.round(x, y, w, ROW - 3.0, 8.0, theme::mix(base, 0x1AFFFFFF, hover));
         if picked {
-            c.outline(x, y, w, ROW - 3.0, 8.0, 1.0, theme::HAIRLINE_STRONG);
+            c.outline(x, y, w, ROW - 3.0, 8.0, 1.0, theme::hairline_strong());
         }
         let skin = match account.provider.as_str() {
             "microsoft" => account
@@ -863,7 +863,7 @@ impl TitleAccounts {
             &name,
             x + 45.0,
             y + 5.0,
-            theme::TEXT_STRONG,
+            theme::text_strong(),
         );
         let mut detail = match account.provider.as_str() {
             "microsoft" => tr("microsoft"),
@@ -882,12 +882,12 @@ impl TitleAccounts {
             &detail,
             x + 60.0,
             y + 24.0,
-            theme::TEXT_SECONDARY,
+            theme::text_secondary(),
         );
         let (icon, tint) = if account.current {
-            (theme::I_CHECK, theme::TEXT_STRONG)
+            (theme::I_CHECK, theme::text_strong())
         } else {
-            (theme::I_CHEVRON_RIGHT, theme::TEXT_MUTED)
+            (theme::I_CHEVRON_RIGHT, theme::text_muted())
         };
         c.icon(icon, 13.0, x + w - 14.0, y + 22.0, tint);
         if account.current && over {
@@ -1040,7 +1040,7 @@ impl TitleAccounts {
 fn draw_status(c: &mut Canvas, message: &str, x: f32, y: f32, w: f32) {
     if !message.is_empty() {
         let message = c.ellipsize(font::REGULAR, 11.5, message, w);
-        c.text(font::REGULAR, 11.5, &message, x, y, theme::TEXT_SECONDARY);
+        c.text(font::REGULAR, 11.5, &message, x, y, theme::text_secondary());
     }
 }
 
@@ -1048,13 +1048,13 @@ fn add_button(ui: &mut Ui, c: &mut Canvas, x: f32, y: f32, w: f32) -> bool {
     let id = "title:accounts:add";
     let h = 34.0;
     let hover = ui.anim_on("title:accounts:add#h", ui.hover(c, x, y, w, h), 18.0);
-    c.round(x, y, w, h, 8.0, theme::alpha(theme::SUBTLE_HOVER, hover));
+    c.round(x, y, w, h, 8.0, theme::alpha(theme::subtle_hover(), hover));
     c.icon(
         theme::I_PLUS,
         15.0,
         x + 17.0,
         y + h / 2.0,
-        theme::TEXT_STRONG,
+        theme::text_strong(),
     );
     let text_y = y + (h - c.line_height(font::SEMIBOLD, 12.0)) / 2.0;
     c.text(
@@ -1063,14 +1063,14 @@ fn add_button(ui: &mut Ui, c: &mut Canvas, x: f32, y: f32, w: f32) -> bool {
         &tr("add_account"),
         x + 34.0,
         text_y,
-        theme::TEXT_STRONG,
+        theme::text_strong(),
     );
     c.icon(
         theme::I_CHEVRON_RIGHT,
         12.0,
         x + w - 14.0 + 2.0 * hover,
         y + h / 2.0,
-        theme::TEXT_SECONDARY,
+        theme::text_secondary(),
     );
     ui.clicked(c, id, x, y, w, h)
 }
@@ -1097,7 +1097,7 @@ fn provider_button(
         h,
         11.0,
         1.0,
-        theme::mix(theme::HAIRLINE, theme::HAIRLINE_STRONG, hover),
+        theme::mix(theme::hairline(), theme::hairline_strong(), hover),
     );
     let icon = 34.0f32.min(h - 8.0);
     c.round(x + 9.0, y + (h - icon) / 2.0, icon, icon, 8.0, 0xFF101115);
@@ -1109,7 +1109,7 @@ fn provider_button(
         name,
         text_x,
         text_y,
-        theme::TEXT_STRONG,
+        theme::text_strong(),
     );
     let description = c.ellipsize(font::REGULAR, 11.0, description, w - icon - 52.0);
     c.text(
@@ -1118,14 +1118,14 @@ fn provider_button(
         &description,
         text_x,
         text_y + 17.0,
-        theme::TEXT_SECONDARY,
+        theme::text_secondary(),
     );
     c.icon(
         theme::I_CHEVRON_RIGHT,
         13.0,
         x + w - 17.0 + 2.0 * hover,
         y + h / 2.0,
-        theme::TEXT_SECONDARY,
+        theme::text_secondary(),
     );
     ui.clicked(c, &id, x, y, w, h)
 }
@@ -1145,8 +1145,8 @@ fn provider_mark(c: &mut Canvas, provider: &str, cx: f32, cy: f32, size: f32) {
             let logo = icons::for_module("watermark", u32::MAX);
             c.icon(logo, size, cx, cy, theme::WHITE);
         }
-        "offline" => c.icon(theme::I_WIFI_OFF, size, cx, cy, theme::TEXT_STRONG),
-        _ => c.icon(theme::I_USER, size, cx, cy, theme::TEXT_STRONG),
+        "offline" => c.icon(theme::I_WIFI_OFF, size, cx, cy, theme::text_strong()),
+        _ => c.icon(theme::I_USER, size, cx, cy, theme::text_strong()),
     }
 }
 

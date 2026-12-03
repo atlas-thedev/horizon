@@ -10,7 +10,7 @@ use super::avatars;
 use super::module::{self, GameView, Module, ModuleState, SETTINGS};
 use super::setting::Setting;
 use super::ui::Ui;
-use super::voice::{self, Member};
+use super::voice::{self, Member, NearbyScope};
 use super::voice_audio;
 use horizon_client::native_ui::{Canvas, font, theme};
 
@@ -29,7 +29,7 @@ fn voice_chat() -> Module {
     Module::new(
         "voice",
         "Voice Chat",
-        "Talk to friends and groups in Relay calls. Only the people in your call can hear you.",
+        "Talk to friends in Relay calls or enable proximity voice for multiplayer.",
         SETTINGS,
         theme::I_MIC,
         true,
@@ -45,6 +45,8 @@ fn voice_chat() -> Module {
             Setting::num("threshold", "Activation level", -42.0, -70.0, -10.0, 1.0, " dB"),
             Setting::key("mute", "Mute key", -1),
             Setting::key("deafen", "Deafen key", -1),
+            Setting::bool("ringtone", "Relay call ringtone", true),
+            Setting::bool("nearby", "Native proximity voice", false),
             Setting::bool("svc", "Simple Voice Chat (servers)", true),
             Setting::bool("mute-svc", "Auto-mute Simple Voice Chat in calls", true),
         ],
@@ -81,7 +83,22 @@ impl module::Behaviour for VoiceChat {
             out_device: device(m, "outdevice"),
             noise: m.bool("noise"),
             echo: m.bool("echo"),
+            ringtone: m.bool("ringtone"),
         });
+        let nearby = if m.bool("nearby") && super::net::signed_in() {
+            g.server.as_ref().zip(g.nearby_world.as_ref()).map(|(server, (dimension, seed))| {
+                let scope = NearbyScope {
+                    server: server.clone(),
+                    dimension: dimension.clone(),
+                    world: voice::world_token(*seed),
+                    session: super::net::generation(),
+                };
+                (scope, [g.x, g.y, g.z])
+            })
+        } else {
+            None
+        };
+        voice::update_nearby(nearby);
         voice::tick();
         super::svc::configure(m.bool("svc"), m.bool("mute-svc"));
         super::svc::tick();
@@ -110,14 +127,14 @@ impl module::Behaviour for VoiceChat {
         let (bw, bh) = ((w - 48.0).min(320.0), 12.0);
         let (bx, by) = (x + (w - bw) / 2.0, y + h / 2.0);
         let title = "Mic test";
-        c.text(font::SEMIBOLD, 13.0, title, bx, by - 42.0, theme::TEXT_STRONG);
+        c.text(font::SEMIBOLD, 13.0, title, bx, by - 42.0, theme::text_strong());
         let hint = match voice::mic_error() {
             Some(e) => e,
             None if activation => "Speak: the bar turns green where voice activation opens.".to_owned(),
             None => "Speak: the bar shows what your microphone picks up.".to_owned(),
         };
         let hint = c.ellipsize(font::REGULAR, 11.5, &hint, bw);
-        c.text(font::REGULAR, 11.5, &hint, bx, by - 22.0, if voice::mic_error().is_some() { theme::DANGER } else { theme::TEXT_MUTED });
+        c.text(font::REGULAR, 11.5, &hint, bx, by - 22.0, if voice::mic_error().is_some() { theme::DANGER } else { theme::text_muted() });
         let frac = |v: f32| ((v + 70.0) / 70.0).clamp(0.0, 1.0);
         c.round(bx, by, bw, bh, bh / 2.0, 0x26FFFFFF);
         c.round(bx, by, bw * frac(db), bh, bh / 2.0, if hot { theme::ONLINE } else { 0xFF8B8D98 });
@@ -126,9 +143,13 @@ impl module::Behaviour for VoiceChat {
             c.fill(mx - 1.0, by - 4.0, 2.0, bh + 8.0, 0xFFFFFFFF);
         }
         let level = if db <= -99.0 { "-∞ dB".to_owned() } else { format!("{db:.0} dB") };
-        c.text(font::MEDIUM, 11.0, &level, bx, by + bh + 8.0, theme::TEXT_SECONDARY);
-        if let Some(svc_status) = super::svc::status() {
-            let col = if super::svc::active() { theme::ONLINE } else { theme::TEXT_MUTED };
+        c.text(font::MEDIUM, 11.0, &level, bx, by + bh + 8.0, theme::text_secondary());
+        if voice::nearby_active() {
+            let status = super::servers_view::tr("native.voice.nearbyActive", "Native proximity voice connected");
+            let txt = c.ellipsize(font::MEDIUM, 11.5, &status, bw);
+            c.text(font::MEDIUM, 11.5, &txt, bx, by + bh + 26.0, theme::ONLINE);
+        } else if let Some(svc_status) = super::svc::status() {
+            let col = if super::svc::active() { theme::ONLINE } else { theme::text_muted() };
             let txt = c.ellipsize(font::MEDIUM, 11.0, &svc_status, bw);
             c.text(font::MEDIUM, 11.0, &txt, bx, by + bh + 26.0, col);
         }
@@ -394,21 +415,21 @@ impl CallStrip {
                 c.round(bx, by, bw, bh, 8.0, if over { theme::mix(theme::ONLINE, 0xFFFFFFFF, 0.15) } else { theme::ONLINE });
                 let btxt = if busy { "..." } else { "Join" };
                 let btw = c.text_width(font::SEMIBOLD, 12.0, btxt);
-                c.text(font::SEMIBOLD, 12.0, btxt, bx + (bw - btw) / 2.0, by + (bh - lh) / 2.0, theme::SOLID_FG);
+                c.text(font::SEMIBOLD, 12.0, btxt, bx + (bw - btw) / 2.0, by + (bh - lh) / 2.0, theme::solid_fg());
                 if ui.clicked(c, "relay:banner-join", bx, by, bw, bh) && !busy {
                     voice::join_call(key);
                 }
             } else if let Some(note_txt) = note {
                 c.fill(x, y, w, h, 0x0DFFFFFF);
                 let cy = y + h / 2.0;
-                c.icon(theme::I_PHONE_OFF, 14.0, x + 28.0, cy, theme::TEXT_MUTED);
+                c.icon(theme::I_PHONE_OFF, 14.0, x + 28.0, cy, theme::text_muted());
                 let txt = c.ellipsize(font::MEDIUM, 12.0, &note_txt, (w - 70.0).max(40.0));
                 let lh = c.line_height(font::MEDIUM, 12.0);
-                c.text(font::MEDIUM, 12.0, &txt, x + 44.0, cy - lh / 2.0, theme::TEXT_SECONDARY);
+                c.text(font::MEDIUM, 12.0, &txt, x + 44.0, cy - lh / 2.0, theme::text_secondary());
             }
             c.pop_alpha();
             c.pop_clip();
-            c.fill(x, y + h - 1.0, w, 1.0, theme::HAIRLINE);
+            c.fill(x, y + h - 1.0, w, 1.0, theme::hairline());
             return h;
         }
 
@@ -442,7 +463,7 @@ impl CallStrip {
                 format!("{}:{:02}", secs / 60, secs % 60)
             };
             let tlh = c.line_height(font::MEDIUM, 11.0);
-            let tw2 = c.text(font::MEDIUM, 11.0, &time, tx, y + 18.0 - tlh / 2.0, theme::TEXT_MUTED);
+            let tw2 = c.text(font::MEDIUM, 11.0, &time, tx, y + 18.0 - tlh / 2.0, theme::text_muted());
             tx += tw2 + 8.0;
             if room.rtt >= 0 {
                 let ping_txt = format!("{} ms", room.rtt);
@@ -457,7 +478,7 @@ impl CallStrip {
             let hint = "Click a face to change their volume";
             let hw2 = c.text_width(font::REGULAR, 10.5, hint);
             let lh2 = c.line_height(font::REGULAR, 10.5);
-            c.text(font::REGULAR, 10.5, hint, x + w - 20.0 - hw2, y + 18.0 - lh2 / 2.0, theme::TEXT_MUTED);
+            c.text(font::REGULAR, 10.5, hint, x + w - 20.0 - hw2, y + 18.0 - lh2 / 2.0, theme::text_muted());
         }
 
         // faces
@@ -546,11 +567,11 @@ impl CallStrip {
             let label = c.ellipsize(font::MEDIUM, 11.0, &t.name, slot - 8.0);
             let lw = c.text_width(font::MEDIUM, 11.0, &label);
             let label_col = if talking {
-                theme::TEXT_STRONG
+                theme::text_strong()
             } else if waiting {
-                theme::TEXT_MUTED
+                theme::text_muted()
             } else {
-                theme::TEXT_SECONDARY
+                theme::text_secondary()
             };
             c.text(font::MEDIUM, 11.0, &label, cx - lw / 2.0, fy + face + 7.0, label_col);
             if let Some(uid) = &t.user_id {
@@ -565,7 +586,7 @@ impl CallStrip {
         if tiles.len() > n {
             let more = format!("+{}", tiles.len() - n);
             let mlh = c.line_height(font::SEMIBOLD, 12.0);
-            c.text(font::SEMIBOLD, 12.0, &more, row0 + n as f32 * slot + 4.0, fy + face / 2.0 - mlh / 2.0, theme::TEXT_MUTED);
+            c.text(font::SEMIBOLD, 12.0, &more, row0 + n as f32 * slot + 4.0, fy + face / 2.0 - mlh / 2.0, theme::text_muted());
         }
 
         // one volume slider, for the face that was clicked
@@ -575,7 +596,7 @@ impl CallStrip {
         }
         c.pop_alpha();
         c.pop_clip();
-        c.fill(x, y + h - 1.0, w, 1.0, theme::HAIRLINE);
+        c.fill(x, y + h - 1.0, w, 1.0, theme::hairline());
         h
     }
 }
@@ -591,14 +612,14 @@ fn volume_row(ui: &mut Ui, c: &mut Canvas, m: &Member, x: f32, y: f32, w: f32) {
     let name_w = (w * 0.32).min(110.0);
     let name = c.ellipsize(font::MEDIUM, 12.0, m.shown(), name_w);
     let lh = c.line_height(font::MEDIUM, 12.0);
-    c.text(font::MEDIUM, 12.0, &name, x + face + 8.0, cy - lh / 2.0, theme::TEXT_STRONG);
+    c.text(font::MEDIUM, 12.0, &name, x + face + 8.0, cy - lh / 2.0, theme::text_strong());
     let v = voice::volume(&m.user_id);
     let pct = format!("{:.0}%", v * 100.0);
     let sx = x + face + 8.0 + name_w + 12.0;
     let sw = (x + w - 40.0 - 10.0 - sx).max(40.0);
     let id = format!("voice:vol:{}", m.user_id);
     c.round(sx, cy - 2.0, sw, 4.0, 2.0, 0x33FFFFFF);
-    c.round(sx, cy - 2.0, sw * v / 2.0, 4.0, 2.0, theme::ACCENT);
+    c.round(sx, cy - 2.0, sw * v / 2.0, 4.0, 2.0, theme::accent());
     c.circle(sx + sw * v / 2.0, cy, 6.0, 0xFFFFFFFF);
     let _ = ui.clicked(c, &id, sx - 6.0, cy - 9.0, sw + 12.0, 18.0);
     if ui.is_pressing(&id) {
@@ -608,7 +629,7 @@ fn volume_row(ui: &mut Ui, c: &mut Canvas, m: &Member, x: f32, y: f32, w: f32) {
     }
     let pw = c.text_width(font::SEMIBOLD, 11.5, &pct);
     let lh = c.line_height(font::SEMIBOLD, 11.5);
-    c.text(font::SEMIBOLD, 11.5, &pct, x + w - pw, cy - lh / 2.0, if v <= 0.0 { theme::DANGER } else { theme::TEXT_SECONDARY });
+    c.text(font::SEMIBOLD, 11.5, &pct, x + w - pw, cy - lh / 2.0, if v <= 0.0 { theme::DANGER } else { theme::text_secondary() });
 }
 
 // ── the incoming-call card over the game ──────────────────────────────────
@@ -644,9 +665,9 @@ pub fn draw_card(c: &mut Canvas, x: f32, y: f32, w: f32, now: i64) {
     let (tx, tw) = (x + 76.0, w - 118.0);
     c.text(font::SEMIBOLD, 10.5, head, tx, y + 12.0, accent);
     let shown = c.ellipsize(font::SEMIBOLD, 14.0, &name, tw);
-    c.text(font::SEMIBOLD, 14.0, &shown, tx, y + 27.0, theme::TEXT_STRONG);
+    c.text(font::SEMIBOLD, 14.0, &shown, tx, y + 27.0, theme::text_strong());
     let hint = if ring.is_some() { "V  accept  ·  N  decline" } else { "N  cancel call" };
-    c.text(font::REGULAR, 10.5, hint, tx, y + 50.0, theme::TEXT_SECONDARY);
+    c.text(font::REGULAR, 10.5, hint, tx, y + 50.0, theme::text_secondary());
     c.circle(x + w - 24.0, y + 26.0, 13.0, theme::alpha(accent, 0.16));
     c.icon(theme::I_PHONE, 14.0, x + w - 24.0, y + 26.0, accent);
     if let Some(r) = ring {

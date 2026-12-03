@@ -464,6 +464,16 @@ pub fn get_bytes(url: &str, ticket: Option<&str>, limit: u64) -> Result<Vec<u8>,
     finish(with_auth(agent(Duration::from_secs(15)).get(url), ticket).call(), limit)
 }
 
+/// Private Relay images use the verified API origin. Never forward the ticket through a redirect.
+pub(super) fn get_private_media(url: &str, ticket: &str, limit: u64) -> Result<Vec<u8>, HttpError> {
+    let client = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(15))
+        .redirects(0)
+        .build();
+    finish(with_auth(client.get(url), Some(ticket)).call(), limit)
+}
+
 pub fn get_json(url: &str, ticket: Option<&str>) -> Result<Value, HttpError> {
     let body = get_bytes(url, ticket, 8 * 1024 * 1024)?;
     serde_json::from_slice(&body).map_err(|e| HttpError::Other(e.to_string()))
@@ -581,9 +591,33 @@ pub fn image(url: &str, limit: u64) -> Pic {
     if url.is_empty() {
         return Pic::Failed;
     }
+    let url = url.to_owned();
+    load_image(url.clone(), move || image_bytes(&url, limit))
+}
+
+pub(super) fn saved_skin_image(id: &str) -> Pic {
+    if id.len() != 36 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return Pic::Failed;
+    }
+    let scope = generation();
+    let Some(ticket) = ticket() else { return Pic::Failed };
+    let api = api();
+    if generation() != scope || !api_allowed(&api) {
+        return Pic::Failed;
+    }
+    let url = format!("{}/v1/mod/wardrobe/skins/{id}.png", api.trim_end_matches('/'));
+    load_image(format!("private:{scope}:{url}"), move || {
+        if generation() != scope {
+            return None;
+        }
+        get_private_media(&url, &ticket, 512 * 1024).ok().filter(|_| generation() == scope)
+    })
+}
+
+fn load_image(key: String, load: impl FnOnce() -> Option<Vec<u8>> + Send + 'static) -> Pic {
     {
         let mut cache = pics().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(p) = cache.get(url) {
+        if let Some(p) = cache.get(&key) {
             return p.clone();
         }
         if IN_FLIGHT.load(Ordering::Relaxed) >= 8 {
@@ -592,22 +626,21 @@ pub fn image(url: &str, limit: u64) -> Pic {
         if cache.len() > 400 {
             cache.retain(|_, p| matches!(p, Pic::Loading));
         }
-        cache.insert(url.to_owned(), Pic::Loading);
+        cache.insert(key.clone(), Pic::Loading);
+        IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
     }
-    IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
-    let url = url.to_owned();
     let spawned = std::thread::Builder::new().name("Native image".into()).spawn({
-        let url = url.clone();
+        let key = key.clone();
         move || {
-            let result = image_bytes(&url, limit).and_then(|b| Image::decode(&b));
+            let result = load().and_then(|b| Image::decode(&b));
             let pic = result.map_or(Pic::Failed, Pic::Ready);
-            pics().lock().unwrap_or_else(|e| e.into_inner()).insert(url, pic);
+            pics().lock().unwrap_or_else(|e| e.into_inner()).insert(key, pic);
             IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
         }
     });
     if spawned.is_err() {
         IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
-        pics().lock().unwrap_or_else(|e| e.into_inner()).remove(&url);
+        pics().lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
     }
     Pic::Loading
 }

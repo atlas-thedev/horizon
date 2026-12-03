@@ -1,4 +1,4 @@
-//! The Emotes tab: the account's emotes (equipped cards and the store's), the 8 wheel slots per page and the 3D preview.
+//! The Emotes tab: owned emotes, the 8 wheel slots per page, and the 3D preview.
 //! search + A-Z sort + 3-column square rounded emote cards with emerald `✓ Equipped` bottom strip and centered
 //! names below, and right-hand 2×4 vertical wheel slots panel (Slots 1..8 per page, numbered top-left, remove
 //! button on occupied slots, `◀ Page N ▶` footer, plus Play & Replay actions).
@@ -31,8 +31,6 @@ struct Emote {
     name: String,
     hash: String,
     owned: bool,
-    free: bool,
-    exclusive: bool,
     raw: Value,
 }
 
@@ -54,8 +52,6 @@ fn catalog(me: &Value) -> Vec<Emote> {
                 name: o["name"].as_str().unwrap_or("Emote").to_owned(),
                 hash: o["hash"].as_str().unwrap_or("").to_owned(),
                 owned: o["owned"].as_bool().unwrap_or(true),
-                free: o["free"].as_bool().unwrap_or(false),
-                exclusive: o["exclusive"].as_bool().unwrap_or(false),
                 raw: o.clone(),
             })
         })
@@ -156,7 +152,7 @@ impl EmotesView {
 
     /// Draws the unified Emotes Locker view.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, ui: &mut Ui, c: &mut Canvas, who: &str, x: f32, y: f32, w: f32, h: f32, in_world: bool) -> EmotesAct {
+    pub fn draw(&mut self, ui: &mut Ui, c: &mut Canvas, who: &str, skin_override: Option<(Arc<Image>, bool)>, x: f32, y: f32, w: f32, h: f32, in_world: bool) -> EmotesAct {
         // The Emotes tab owns the whole page (the menu's rail switches to Cosmetics).
         let (body_x, body_w) = (x, w.max(200.0));
 
@@ -166,10 +162,10 @@ impl EmotesView {
         }
         let me = native_emotes::snapshot();
         if !me.is_object() {
-            ui.dots(c, body_x + body_w / 2.0, y + h / 2.0, theme::TEXT_SECONDARY);
+            ui.dots(c, body_x + body_w / 2.0, y + h / 2.0, theme::text_secondary());
             return EmotesAct::None;
         }
-        let items = catalog(&me);
+        let items: Vec<_> = catalog(&me).into_iter().filter(|item| item.owned).collect();
         if items.is_empty() {
             empty(
                 c,
@@ -179,7 +175,7 @@ impl EmotesView {
                 h.min(280.0),
                 theme::I_SMILE,
                 "No emotes yet",
-                "Get emotes in the Native Store in the launcher, then put them on your wheel here.",
+                &super::servers_view::tr("native.locker.emotesOwned", "Your owned emotes appear here."),
             );
             return EmotesAct::None;
         }
@@ -195,7 +191,7 @@ impl EmotesView {
             self.show(&it, ui.now);
         }
         let name = native_emotes::local_name();
-        let (skin, slim) = preview3d::wheel_skin(if name.is_empty() { who } else { &name });
+        let (skin, slim) = skin_override.map_or_else(|| preview3d::wheel_skin(if name.is_empty() { who } else { &name }), preview3d::fit_wheel_skin);
         let is_plus = me["isPlus"].as_bool().unwrap_or(false);
 
         // Activate drag before drawing slots so drop-target highlighting is instant and fast flick-drags still register on release.
@@ -206,7 +202,7 @@ impl EmotesView {
         // 2. Right column (~244 px): 2x4 vertical wheel slots panel + Play/Replay + Page footer
         let right_w = (w * 0.27).clamp(218.0, 256.0);
         let rx = x + w - right_w;
-        c.fill(rx - 10.0, y, 1.0, h, theme::HAIRLINE);
+        c.fill(rx - 10.0, y, 1.0, h, theme::hairline());
         let close = self.draw_wheel_panel(
             ui,
             c,
@@ -238,10 +234,10 @@ impl EmotesView {
         let over_sort = ui.hover(c, sort_x, y, sort_w, bar_h);
         let shv = ui.anim_on("emotes:sort#h", over_sort, 14.0);
         c.round(sort_x, y, sort_w, bar_h, 8.0, theme::mix(0xFF14161E, 0xFF1C202C, shv));
-        c.outline(sort_x, y, sort_w, bar_h, 8.0, 1.0, theme::mix(theme::HAIRLINE, theme::HAIRLINE_STRONG, shv));
-        c.icon(theme::I_ARROWS_UP, 11.5, sort_x + 16.0, y + bar_h / 2.0, theme::TEXT_SECONDARY);
+        c.outline(sort_x, y, sort_w, bar_h, 8.0, 1.0, theme::mix(theme::hairline(), theme::hairline_strong(), shv));
+        c.icon(theme::I_ARROWS_UP, 11.5, sort_x + 16.0, y + bar_h / 2.0, theme::text_secondary());
         let slh = c.line_height(font::SEMIBOLD, 11.0);
-        c.text(font::SEMIBOLD, 11.0, sort_lbl, sort_x + 28.0, y + (bar_h - slh) / 2.0, theme::TEXT_STRONG);
+        c.text(font::SEMIBOLD, 11.0, sort_lbl, sort_x + 28.0, y + (bar_h - slh) / 2.0, theme::text_strong());
         if over_sort {
             ui.cursor_hand = true;
             ui.tip("Toggle alphabetical sort");
@@ -289,7 +285,7 @@ impl EmotesView {
             if iy + cell_h >= gy - 4.0 && iy <= gy + gh + 4.0 {
                 let e = ease(clamp01(((ui.now - self.shown_at - 20.0 - n as f64 * 16.0) / 260.0) as f32));
                 c.push_alpha(e);
-                self.card(ui, c, it, &row, &pages, &skin, slim, ix, iy + (1.0 - e) * 8.0, card_w, sq_h, label_h);
+                self.card(ui, c, it, &row, &skin, slim, ix, iy + (1.0 - e) * 8.0, card_w, sq_h, label_h);
                 c.pop_alpha();
             }
             n += 1;
@@ -302,18 +298,18 @@ impl EmotesView {
                 format!("No emote matches \u{201C}{}\u{201D}.", self.search.value().trim())
             };
             let msg = c.ellipsize(font::REGULAR, 12.0, &msg, cw);
-            c.text(font::REGULAR, 12.0, &msg, cx, cy + 8.0, theme::TEXT_MUTED);
+            c.text(font::REGULAR, 12.0, &msg, cx, cy + 8.0, theme::text_muted());
             used = 36.0;
         }
         if !others.is_empty() {
             let oy = cy + used + 8.0;
-            c.text(font::SEMIBOLD, 10.0, "TRY ONE ON", cx, oy, theme::TEXT_MUTED);
+            c.text(font::SEMIBOLD, 10.0, "TRY ONE ON", cx, oy, theme::text_muted());
             let oy = oy + 20.0;
             for (i, it) in others.iter().enumerate() {
                 let ix = cx + (i % cols) as f32 * (card_w + gap);
                 let iy = oy + (i / cols) as f32 * (cell_h + gap);
                 if iy + cell_h >= gy - 4.0 && iy <= gy + gh + 4.0 {
-                    self.card(ui, c, it, &row, &pages, &skin, slim, ix, iy, card_w, sq_h, label_h);
+                    self.card(ui, c, it, &row, &skin, slim, ix, iy, card_w, sq_h, label_h);
                 }
             }
             used += 28.0 + others.len().div_ceil(cols) as f32 * (cell_h + gap);
@@ -367,11 +363,11 @@ impl EmotesView {
             }
         } else {
             let lbl = if !in_world { "Join world" } else if at.is_none() { "Select slot" } else { "Play" };
-            c.round(x, y, play_w, top_h, 8.0, theme::SUBTLE);
-            c.outline(x, y, play_w, top_h, 8.0, 1.0, theme::HAIRLINE);
+            c.round(x, y, play_w, top_h, 8.0, theme::subtle());
+            c.outline(x, y, play_w, top_h, 8.0, 1.0, theme::hairline());
             let tw = c.text_width(font::SEMIBOLD, 11.0, lbl);
             let lh = c.line_height(font::SEMIBOLD, 11.0);
-            c.text(font::SEMIBOLD, 11.0, lbl, x + (play_w - tw) / 2.0, y + (top_h - lh) / 2.0, theme::TEXT_MUTED);
+            c.text(font::SEMIBOLD, 11.0, lbl, x + (play_w - tw) / 2.0, y + (top_h - lh) / 2.0, theme::text_muted());
         }
         if ui.button(c, "emotes:replay", x + play_w + 8.0, y, replay_w, top_h, "Replay", theme::I_REFRESH, ui::BTN_GLASS) {
             self.pick_at = ui.now;
@@ -381,7 +377,7 @@ impl EmotesView {
         let box_y = y + top_h + 10.0;
         let box_h = h - top_h - 10.0;
         c.round(x, box_y, w, box_h, 10.0, 0xFF101218);
-        c.outline(x, box_y, w, box_h, 10.0, 1.0, theme::HAIRLINE);
+        c.outline(x, box_y, w, box_h, 10.0, 1.0, theme::hairline());
 
         let footer_h = 34.0;
         let grid_area_h = box_h - footer_h - 16.0;
@@ -415,11 +411,11 @@ impl EmotesView {
 
         // Bottom footer: ◀  Page N  ▶ (+ Add page if Plus)
         let fy = box_y + box_h - footer_h;
-        c.fill(x + 1.0, fy, w - 2.0, 1.0, theme::HAIRLINE);
+        c.fill(x + 1.0, fy, w - 2.0, 1.0, theme::hairline());
         let page_lbl = format!("Page {}", self.page + 1);
         let plw = c.text_width(font::SEMIBOLD, 11.5, &page_lbl);
         let plh = c.line_height(font::SEMIBOLD, 11.5);
-        c.text(font::SEMIBOLD, 11.5, &page_lbl, x + (w - plw) / 2.0, fy + (footer_h - plh) / 2.0, theme::TEXT_STRONG);
+        c.text(font::SEMIBOLD, 11.5, &page_lbl, x + (w - plw) / 2.0, fy + (footer_h - plh) / 2.0, theme::text_strong());
 
         let can_prev = self.page > 0;
         let can_next = self.page + 1 < page_count;
@@ -430,7 +426,7 @@ impl EmotesView {
             13.0,
             x + 22.0,
             fy + footer_h / 2.0,
-            if over_prev { theme::TEXT_STRONG } else if can_prev { theme::TEXT_SECONDARY } else { theme::alpha(theme::TEXT_MUTED, 0.4) },
+            if over_prev { theme::text_strong() } else if can_prev { theme::text_secondary() } else { theme::alpha(theme::text_muted(), 0.4) },
         );
         if can_prev && ui.clicked(c, "emotes:prev", x + 8.0, fy + 3.0, 28.0, 28.0) {
             self.page -= 1;
@@ -442,7 +438,7 @@ impl EmotesView {
             13.0,
             next_x + 14.0,
             fy + footer_h / 2.0,
-            if over_next { theme::TEXT_STRONG } else if can_next { theme::TEXT_SECONDARY } else { theme::alpha(theme::TEXT_MUTED, 0.4) },
+            if over_next { theme::text_strong() } else if can_next { theme::text_secondary() } else { theme::alpha(theme::text_muted(), 0.4) },
         );
         if can_next && ui.clicked(c, "emotes:next", next_x, fy + 3.0, 28.0, 28.0) {
             self.page += 1;
@@ -505,7 +501,7 @@ impl EmotesView {
             s,
             8.0,
             if on > 0.5 || target { 1.5 } else { 1.0 },
-            theme::mix(theme::mix(theme::HAIRLINE, theme::BORDER_HOVER, hv), 0xE6FFFFFF, on.max(if target { 1.0 } else { 0.0 })),
+            theme::mix(theme::mix(theme::hairline(), theme::border_hover(), hv), 0xE6FFFFFF, on.max(if target { 1.0 } else { 0.0 })),
         );
         match &it {
             Some(e) if !(self.dragging && self.drag_from == Some(i)) => {
@@ -523,7 +519,7 @@ impl EmotesView {
             &(i + 1).to_string(),
             x + 6.0,
             y + 5.0,
-            if locked { theme::TEXT_MUTED } else { theme::TEXT_SECONDARY },
+            if locked { theme::text_muted() } else { theme::text_secondary() },
         );
         // Small circular remove button in top-right corner on occupied slots
         if it.is_some() && !self.dragging {
@@ -553,7 +549,6 @@ impl EmotesView {
         c: &mut Canvas,
         it: &Emote,
         row: &WheelPage,
-        pages: &[WheelPage],
         skin: &Arc<Image>,
         slim: bool,
         x: f32,
@@ -572,11 +567,6 @@ impl EmotesView {
         }
         if ui.clicked(c, &id, x, y, w, sq_h + label_h) && !self.dragging {
             self.show(it, ui.now);
-            if it.owned && index_of(row, &it.id) != Some(self.slot) && !native_emotes::saving() {
-                self.equip_into(it, pages, self.slot, ui.now);
-            } else if !it.owned && it.free {
-                native_emotes::claim(&it.id, &it.label());
-            }
         }
         let at = index_of(row, &it.id);
         let equipped = at.is_some();
@@ -597,16 +587,13 @@ impl EmotesView {
         } else if equipped {
             0xAA22C55E
         } else {
-            theme::mix(theme::HAIRLINE, theme::BORDER_HOVER, hv)
+            theme::mix(theme::hairline(), theme::border_hover(), hv)
         };
         c.outline(x, y, w, sq_h, 10.0, if sel || equipped { 1.4 } else { 1.0 }, border);
 
         let strip_h = if equipped { 22.0 } else { 0.0 };
         self.poster(ui, c, it, skin, slim, x + 8.0, y + 8.0, w - 16.0, sq_h - 14.0 - strip_h, over);
 
-        if !it.owned {
-            c.icon(if it.free { theme::I_PLUS } else { theme::I_LOCK }, 11.0, x + w - 14.0, y + 14.0, theme::TEXT_SECONDARY);
-        }
 
         // Crisp emerald green `✓ Equipped` bottom strip inside the square card.
         if equipped {
@@ -626,7 +613,7 @@ impl EmotesView {
         // Centered emote name below card
         let n = c.ellipsize(font::SEMIBOLD, 11.0, &it.label(), w - 4.0);
         let nw = c.text_width(font::SEMIBOLD, 11.0, &n);
-        c.text(font::SEMIBOLD, 11.0, &n, x + (w - nw) / 2.0, y + sq_h + 4.0, if sel || equipped { theme::TEXT_STRONG } else { theme::TEXT });
+        c.text(font::SEMIBOLD, 11.0, &n, x + (w - nw) / 2.0, y + sq_h + 4.0, if sel || equipped { theme::text_strong() } else { theme::text() });
         if over {
             ui.cursor_hand = true;
         }
@@ -654,8 +641,8 @@ impl EmotesView {
                 let (dw, dh) = (img.width as f32 * k, img.height as f32 * k);
                 c.image(&img, x + (w - dw) / 2.0, y + (h - dh) / 2.0, dw, dh, [0.0, 0.0, 1.0, 1.0], 0xFFFFFFFF);
             }
-            Some(Pic::Loading) => ui.dots(c, x + w / 2.0, y + h / 2.0, theme::TEXT_MUTED),
-            _ => c.icon(theme::I_SMILE, (w * 0.4).min(22.0), x + w / 2.0, y + h / 2.0, theme::TEXT_MUTED),
+            Some(Pic::Loading) => ui.dots(c, x + w / 2.0, y + h / 2.0, theme::text_muted()),
+            _ => c.icon(theme::I_SMILE, (w * 0.4).min(22.0), x + w / 2.0, y + h / 2.0, theme::text_muted()),
         }
     }
 
@@ -707,8 +694,8 @@ impl EmotesView {
         let f = self.search.focused(ui);
         let fa = ui.anim_on("emotes:search#f", f, 14.0);
         c.round(x, y, w, h, 8.0, theme::mix(0xFF14161E, 0xFF1A1E29, fa));
-        c.outline(x, y, w, h, 8.0, 1.0, theme::mix(theme::HAIRLINE, theme::BORDER_HOVER, fa));
-        c.icon(theme::I_SEARCH, 13.0, x + 15.0, y + h / 2.0, theme::TEXT_MUTED);
+        c.outline(x, y, w, h, 8.0, 1.0, theme::mix(theme::hairline(), theme::border_hover(), fa));
+        c.icon(theme::I_SEARCH, 13.0, x + 15.0, y + h / 2.0, theme::text_muted());
         let clear = !self.search.is_empty();
         if ui.pressed && ui.hover(c, x, y, w - if clear { 28.0 } else { 0.0 }, h) {
             self.search.focus(ui);
@@ -744,9 +731,9 @@ mod tests {
             {"id": "groove", "name": "Groove", "hash": "g", "owned": false, "free": true},
             {"name": "no id"}
         ]});
-        let items = catalog(&me);
+        let items: Vec<_> = catalog(&me).into_iter().filter(|item| item.owned).collect();
         assert_eq!(items.len(), 2);
         assert!(items[0].owned && items[0].label() == "say hi");
-        assert!(!items[1].owned && items[1].free);
+        assert!(!items[1].owned);
     }
 }
