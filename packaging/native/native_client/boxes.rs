@@ -45,7 +45,7 @@ struct Quad {
 }
 
 pub struct CardMesh {
-    quads: Vec<Quad>,
+    texels: Vec<Quad>,
     center: [f32; 2],
     extent: [f32; 2],
 }
@@ -56,7 +56,7 @@ impl CardMesh {
         let center = [x + w / 2.0, y + h / 2.0];
         c.push_clip(x, y, w, h);
         c.push_solid();
-        for quad in &self.quads {
+        for quad in &self.texels {
             let xy = std::array::from_fn(|i| center[i % 2] + (quad.xy[i] - self.center[i % 2]) * scale);
             c.free_quad(None::<&Arc<Image>>, xy, [0.0; 8], quad.color);
         }
@@ -339,7 +339,7 @@ impl Boxes {
             }
         }
         Some(CardMesh {
-            quads: self.quads.drain(..).collect(),
+            texels: self.quads.drain(..).collect(),
             center: std::array::from_fn(|i| (min[i] + max[i]) / 2.0),
             extent: std::array::from_fn(|i| (max[i] - min[i]).max(1.0)),
         })
