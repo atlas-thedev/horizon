@@ -250,7 +250,7 @@ impl Wheel {
         let pill_x = cx - pill_w / 2.0;
         let pill_y = (cy - outer - 44.0).max(12.0);
         c.shadow(pill_x, pill_y + 2.0, pill_w, pill_h, 8.0, 14.0, 0x55000000);
-        c.round(pill_x, pill_y, pill_w, pill_h, 8.0, 0xD811131A);
+        c.round(pill_x, pill_y, pill_w, pill_h, 8.0, theme::alpha(theme::panel(), 0.92));
         c.outline(pill_x, pill_y, pill_w, pill_h, 8.0, 1.0, theme::hairline_strong());
         let page_txt = format!("{} {}", horizon_client::lang::get("native.emotes.page"), self.page + 1);
         let pw = c.text_width(font::SEMIBOLD, 12.0, &page_txt);
@@ -272,27 +272,26 @@ impl Wheel {
         let hover_elapsed = self.hover(slot_at(ui.mx - cx, ui.my - cy, inner, outer), ui.now);
         let (skin, slim) = preview3d::wheel_skin(&native_emotes::local_name());
 
-        // Smooth dark translucent circular ring (no cluttered grid lines).
-        sector(c, cx, cy, inner, outer, 0.0, std::f32::consts::TAU, 0xD812151C);
-        sector(c, cx, cy, outer - 1.2, outer, 0.0, std::f32::consts::TAU, 0x1EFFFFFF);
-        sector(c, cx, cy, inner, inner + 1.2, 0.0, std::f32::consts::TAU, 0x22FFFFFF);
+        // Smooth translucent circular ring.
+        sector(c, cx, cy, inner, outer, 0.0, std::f32::consts::TAU, theme::alpha(theme::panel(), 0.90));
+        sector(c, cx, cy, outer - 1.2, outer, 0.0, std::f32::consts::TAU, theme::hairline_strong());
+        sector(c, cx, cy, inner, inner + 1.2, 0.0, std::f32::consts::TAU, theme::hairline_strong());
         // Thin divider lines between the eight slots.
         for i in 0..8 {
             let ang = i as f32 * std::f32::consts::FRAC_PI_4 - std::f32::consts::FRAC_PI_2 - std::f32::consts::FRAC_PI_8;
-            spoke(c, cx, cy, inner + 1.5, outer - 1.5, ang, 1.2, 0x33FFFFFF);
+            spoke(c, cx, cy, inner + 1.5, outer - 1.5, ang, 1.2, theme::hairline_strong());
         }
 
-        // Hovered sector translucent highlight + crisp white inner rim arc indicator.
+        // Hovered sector translucent highlight + inner rim arc indicator.
         if let Some(slot) = self.selected {
             let angle = slot as f32 * std::f32::consts::FRAC_PI_4 - std::f32::consts::FRAC_PI_2;
             let a = angle - std::f32::consts::FRAC_PI_4 * 0.5;
             let b = angle + std::f32::consts::FRAC_PI_4 * 0.5;
-            sector(c, cx, cy, inner + 1.0, outer - 1.0, a, b, 0x24FFFFFF);
-            sector(c, cx, cy, inner - 0.5, inner + 2.8, a + 0.02, b - 0.02, 0xFFFFFFFF);
-            // Tiny outward pointer chevron at the midpoint of the inner rim arc
+            sector(c, cx, cy, inner + 1.0, outer - 1.0, a, b, theme::subtle_hover());
+            sector(c, cx, cy, inner - 0.5, inner + 2.8, a + 0.02, b - 0.02, theme::accent());
             let px = cx + angle.cos() * (inner + 5.0);
             let py = cy + angle.sin() * (inner + 5.0);
-            c.circle(px, py, 2.2, 0xFFFFFFFF);
+            c.circle(px, py, 2.2, theme::accent());
         }
 
         let mut selected_name: Option<String> = None;
@@ -379,9 +378,9 @@ impl Wheel {
 
         // Center inner circle with Native emblem (clicking closes/cancels).
         let over_center = (ui.mx - cx).powi(2) + (ui.my - cy).powi(2) < inner * inner;
-        c.circle(cx, cy, inner - 1.0, if over_center { 0xA8161922 } else { 0x7A0E1016 });
+        c.circle(cx, cy, inner - 1.0, theme::alpha(if over_center { theme::panel_hover() } else { theme::surface() }, 0.90));
         let emblem = icons::for_module("watermark", theme::I_SPARKLES);
-        c.icon(emblem, (inner * 0.72).clamp(24.0, 56.0), cx, cy, if over_center { 0xFFFFFFFF } else { 0xE6FFFFFF });
+        c.icon(emblem, (inner * 0.72).clamp(24.0, 56.0), cx, cy, if over_center { theme::text_strong() } else { theme::text() });
 
         // Large bold selected emote name centered below the wheel (or quiet hint when empty).
         let footer = cy + outer + 20.0;

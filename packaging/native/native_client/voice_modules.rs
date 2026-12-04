@@ -136,11 +136,11 @@ impl module::Behaviour for VoiceChat {
         let hint = c.ellipsize(font::REGULAR, 11.5, &hint, bw);
         c.text(font::REGULAR, 11.5, &hint, bx, by - 22.0, if voice::mic_error().is_some() { theme::DANGER } else { theme::text_muted() });
         let frac = |v: f32| ((v + 70.0) / 70.0).clamp(0.0, 1.0);
-        c.round(bx, by, bw, bh, bh / 2.0, 0x26FFFFFF);
+        c.round(bx, by, bw, bh, bh / 2.0, theme::subtle_hover());
         c.round(bx, by, bw * frac(db), bh, bh / 2.0, if hot { theme::ONLINE } else { 0xFF8B8D98 });
         if activation {
             let mx = bx + bw * frac(threshold);
-            c.fill(mx - 1.0, by - 4.0, 2.0, bh + 8.0, 0xFFFFFFFF);
+            c.fill(mx - 1.0, by - 4.0, 2.0, bh + 8.0, theme::text_strong());
         }
         let level = if db <= -99.0 { "-∞ dB".to_owned() } else { format!("{db:.0} dB") };
         c.text(font::MEDIUM, 11.0, &level, bx, by + bh + 8.0, theme::text_secondary());
@@ -543,12 +543,12 @@ impl CallStrip {
             } else if sel {
                 0xFF60A5FA
             } else if over {
-                0x66FFFFFF
+                theme::border_hover()
             } else {
-                0x26FFFFFF
+                theme::hairline_strong()
             };
             c.circle(cx, cy, r + 2.5, ring_col);
-            c.circle(cx, cy, r + 0.5, 0xFF08090C);
+            c.circle(cx, cy, r + 0.5, theme::page());
             c.push_alpha(if waiting { 0.4 } else { 1.0 });
             avatars::draw_round(c, t.skin.as_deref(), cx - r, cy - r, face);
             c.pop_alpha();
@@ -559,7 +559,7 @@ impl CallStrip {
                 let muted = if t.is_self { voice::muted() } else { m.muted };
                 let deaf = if t.is_self { voice::deafened() } else { m.deafened };
                 if muted || deaf {
-                    c.circle(cx + r - 4.0, cy + r - 4.0, 8.0, 0xFF08090C);
+                    c.circle(cx + r - 4.0, cy + r - 4.0, 8.0, theme::page());
                     c.circle(cx + r - 4.0, cy + r - 4.0, 6.5, theme::DANGER);
                     c.icon(if deaf { theme::I_HEADPHONES_OFF } else { theme::I_MIC_OFF }, 8.0, cx + r - 4.0, cy + r - 4.0, 0xFFFFFFFF);
                 }
@@ -606,8 +606,8 @@ fn volume_row(ui: &mut Ui, c: &mut Canvas, m: &Member, x: f32, y: f32, w: f32) {
     let (face, cy) = (20.0, y + 15.0);
     let talking = voice::speaking(m);
     let skin = m.skin.clone().or_else(|| super::relay::friend(&m.user_id).and_then(|f| f.skin));
-    c.circle(x + face / 2.0, cy, face / 2.0 + 2.0, if talking { theme::ONLINE } else { 0x26FFFFFF });
-    c.circle(x + face / 2.0, cy, face / 2.0 + 0.5, 0xFF08090C);
+    c.circle(x + face / 2.0, cy, face / 2.0 + 2.0, if talking { theme::ONLINE } else { theme::hairline_strong() });
+    c.circle(x + face / 2.0, cy, face / 2.0 + 0.5, theme::page());
     avatars::draw_round(c, skin.as_deref(), x, cy - face / 2.0, face);
     let name_w = (w * 0.32).min(110.0);
     let name = c.ellipsize(font::MEDIUM, 12.0, m.shown(), name_w);
@@ -618,9 +618,9 @@ fn volume_row(ui: &mut Ui, c: &mut Canvas, m: &Member, x: f32, y: f32, w: f32) {
     let sx = x + face + 8.0 + name_w + 12.0;
     let sw = (x + w - 40.0 - 10.0 - sx).max(40.0);
     let id = format!("voice:vol:{}", m.user_id);
-    c.round(sx, cy - 2.0, sw, 4.0, 2.0, 0x33FFFFFF);
+    c.round(sx, cy - 2.0, sw, 4.0, 2.0, theme::subtle_hover());
     c.round(sx, cy - 2.0, sw * v / 2.0, 4.0, 2.0, theme::accent());
-    c.circle(sx + sw * v / 2.0, cy, 6.0, 0xFFFFFFFF);
+    c.circle(sx + sw * v / 2.0, cy, 6.0, theme::text_strong());
     let _ = ui.clicked(c, &id, sx - 6.0, cy - 9.0, sw + 12.0, 18.0);
     if ui.is_pressing(&id) {
         let t = ((ui.mx - sx) / sw).clamp(0.0, 1.0);
@@ -655,7 +655,7 @@ pub fn draw_card(c: &mut Canvas, x: f32, y: f32, w: f32, now: i64) {
     let pulse = ((now as f64 / 260.0).sin() * 0.5 + 0.5) as f32;
     let accent = if ring.is_some() { theme::ONLINE } else { 0xFF60A5FA };
     c.shadow(x, y + 3.0, w, h, 14.0, 16.0, 0x70000000);
-    c.round(x, y, w, h, 14.0, 0xF40A0B0E);
+    c.round(x, y, w, h, 14.0, theme::alpha(theme::panel(), 0.96));
     c.outline(x, y, w, h, 14.0, 1.0, theme::alpha(accent, 0.35 + 0.35 * pulse));
     let (ax, ay) = (x + 14.0, y + 14.0);
     if ring.is_some() {

@@ -394,7 +394,7 @@ impl RelayView {
                         None => None,
                     };
                     avatars::draw(c, skin.as_deref(), x + pad, cy + 1.0, 34.0, 10.0);
-                    let col = if mine_msg { theme::text_strong() } else { theme::mix(theme::name_color(Some(who)), 0xFFFFFFFF, 0.55) };
+                    let col = if mine_msg { theme::text_strong() } else { theme::readable_text(theme::name_color(Some(who)), theme::panel()) };
                     let nw = c.text(font::SEMIBOLD, 13.0, who, text_x, cy, col);
                     let stamp = common::hhmm(m.created_at);
                     let tw2 = c.text(font::REGULAR, 10.5, &stamp, text_x + nw + 8.0, cy + 2.5, theme::text_muted());
@@ -425,7 +425,7 @@ impl RelayView {
                     c.fill(text_x, cy + 1.0, 2.0, 12.0, theme::hairline_strong());
                     c.icon(theme::I_REPLY_ARROW, 11.0, text_x + 11.0, cy + 7.0, qc);
                     let who = c.ellipsize(font::SEMIBOLD, 11.5, qn, (text_w * 0.35).max(40.0));
-                    let qw = c.text(font::SEMIBOLD, 11.5, &who, text_x + 21.0, cy, theme::mix(theme::name_color(Some(qn)), 0xFFFFFFFF, 0.55));
+                    let qw = c.text(font::SEMIBOLD, 11.5, &who, text_x + 21.0, cy, theme::readable_text(theme::name_color(Some(qn)), theme::panel()));
                     let sn = c.ellipsize(font::REGULAR, 11.5, &snip, (text_w - 21.0 - qw - 8.0).max(20.0));
                     c.text(font::REGULAR, 11.5, &sn, text_x + 21.0 + qw + 6.0, cy, qc);
                     if over {
@@ -499,7 +499,7 @@ impl RelayView {
                 && ui.my <= my0 + mh
                 && ui.hover(c, x, row_top, w - 10.0, cy - row_top);
             if row_hover {
-                c.round(x + 8.0, row_top - 2.0, w - 22.0, cy - row_top + 3.0, 8.0, 0x0AFFFFFF);
+                c.round(x + 8.0, row_top - 2.0, w - 22.0, cy - row_top + 3.0, 8.0, theme::subtle());
             }
             if (row_hover || self.react_for.as_deref() == Some(m.id.as_str())) && visible(row_top, 24.0, my0, mh) {
                 self.tools(ui, c, &sel, m, group, mine_msg, can_moderate, x + w - 22.0, row_top - 4.0);
@@ -572,7 +572,7 @@ impl RelayView {
             self.jump_rect = Some([pxx, pyy, pw2, ph2]);
             let over = ui.hover(c, pxx, pyy, pw2, ph2);
             c.shadow(pxx, pyy + 3.0, pw2, ph2, 14.0, 14.0, 0x88000000);
-            c.round(pxx, pyy, pw2, ph2, 14.0, if over { 0xFF2A2B31 } else { 0xFF1E1F25 });
+            c.round(pxx, pyy, pw2, ph2, 14.0, if over { theme::panel_pressed() } else { theme::panel_hover() });
             c.outline(pxx, pyy, pw2, ph2, 14.0, 1.0, theme::hairline_strong());
             let tlh = c.line_height(font::SEMIBOLD, 11.5);
             c.text(font::SEMIBOLD, 11.5, t, pxx + 14.0, pyy + (ph2 - tlh) / 2.0, theme::text_strong());
@@ -604,7 +604,7 @@ impl RelayView {
         }
         if bar_h > 0.0 {
             let (by, bw) = (my0 + mh + 3.0, w - pad * 2.0);
-            c.round(x + pad, by, bw, bar_h - 8.0, 9.0, 0xFF121318);
+            c.round(x + pad, by, bw, bar_h - 8.0, 9.0, theme::panel());
             c.outline(x + pad, by, bw, bar_h - 8.0, 9.0, 1.0, theme::hairline());
             let bm = by + (bar_h - 8.0) / 2.0;
             let l12 = c.line_height(font::SEMIBOLD, 12.0);
@@ -654,10 +654,10 @@ impl RelayView {
             let (cw, ch) = ((w - pad * 2.0).min(330.0), 76.0);
             let (cx, cyy) = (x + pad, iy - ch - 10.0 - if typers.is_empty() { 0.0 } else { 14.0 });
             c.shadow(cx, cyy + 4.0, cw, ch, 12.0, 16.0, 0x77000000);
-            c.round(cx, cyy, cw, ch, 12.0, 0xFF121318);
+            c.round(cx, cyy, cw, ch, 12.0, theme::panel());
             c.outline(cx, cyy, cw, ch, 12.0, 1.0, theme::hairline_strong());
             let tb = ch - 16.0;
-            c.round(cx + 8.0, cyy + 8.0, tb, tb, 8.0, 0xFF0B0C10);
+            c.round(cx + 8.0, cyy + 8.0, tb, tb, 8.0, theme::surface());
             match sm.as_ref().and_then(|m| m.frame(ui.now)) {
                 Some(img) => {
                     c.push_clip(cx + 8.0, cyy + 8.0, tb, tb);
@@ -690,7 +690,7 @@ impl RelayView {
             ui.focus_claimed = true;
         }
         let fa = ui.anim_on("relay:composer#f", self.input.focused(ui), 14.0);
-        c.round(x + pad, iy, box_w, input_h, 8.0, theme::mix(0xFF101116, 0xFF13141A, fa));
+        c.round(x + pad, iy, box_w, input_h, 8.0, theme::mix(theme::surface(), theme::panel_hover(), fa));
         c.outline(x + pad, iy, box_w, input_h, 8.0, 1.0, theme::mix(theme::hairline_strong(), theme::border_hover(), fa));
         let placeholder = if self.editing_id.is_some() {
             "Edit your message".to_owned()
@@ -712,7 +712,7 @@ impl RelayView {
         let a_over = ui.hover(c, ax, by0, btn, btn);
         let a_hv = ui.anim_on("relay:attach", a_over || self.shots_open, 14.0);
         let a_click = ui.clicked(c, "relay:attach", ax, by0, btn, btn);
-        c.round(ax, by0, btn, btn, 7.0, theme::alpha(0xFFFFFFFF, 0.1 * a_hv));
+        c.round(ax, by0, btn, btn, 7.0, theme::alpha(theme::subtle_hover(), a_hv));
         c.icon(theme::I_PLUS, 17.0, ax + btn / 2.0, by0 + btn / 2.0, if self.staged.is_some() || a_hv > 0.5 { theme::text_strong() } else { theme::text_secondary() });
         if a_over {
             ui.cursor_hand = true;
@@ -731,7 +731,7 @@ impl RelayView {
         let g_over = ui.hover(c, gx, by0, btn, btn);
         let g_hv = ui.anim_on("relay:gifbtn", g_over || self.gif_open, 14.0);
         let g_click = ui.clicked(c, "relay:gifbtn", gx, by0, btn, btn);
-        c.round(gx, by0, btn, btn, 7.0, theme::alpha(0xFFFFFFFF, 0.1 * g_hv));
+        c.round(gx, by0, btn, btn, 7.0, theme::alpha(theme::subtle_hover(), g_hv));
         let gw = c.text_width(font::BOLD, 11.5, "GIF");
         let glh = c.line_height(font::BOLD, 11.5);
         c.text(font::BOLD, 11.5, "GIF", gx + (btn - gw) / 2.0, by0 + (btn - glh) / 2.0, if self.gif_open || g_hv > 0.5 { theme::text_strong() } else { theme::text_secondary() });
@@ -756,7 +756,7 @@ impl RelayView {
         let hv = ui.anim_on("relay:send", s_over && can_send, 14.0);
         let ready = ui.anim_on("relay:send#on", can_send, 14.0);
         let s_click = ui.clicked(c, "relay:sendbtn", sx, by0, btn, btn);
-        c.round(sx, by0, btn, btn, 7.0, theme::mix(theme::subtle(), theme::mix(0xFFE4E4E7, 0xFFFFFFFF, hv), ready));
+        c.round(sx, by0, btn, btn, 7.0, theme::mix(theme::subtle(), theme::mix(theme::accent(), theme::surface(), 0.10 * hv), ready));
         c.icon(theme::I_SEND, 16.0, sx + btn / 2.0, by0 + btn / 2.0, theme::mix(theme::text_muted(), theme::solid_fg(), ready));
         if s_over && can_send {
             ui.cursor_hand = true;
@@ -818,7 +818,7 @@ impl RelayView {
         let w = buttons.len() as f32 * bs + pad * 2.0;
         let x = right - w;
         c.shadow(x, y + 2.0, w, bs + pad * 2.0 - 2.0, 9.0, 10.0, 0x77000000);
-        c.round(x, y, w, bs + 2.0, 9.0, 0xFF17181D);
+        c.round(x, y, w, bs + 2.0, 9.0, theme::panel_hover());
         c.outline(x, y, w, bs + 2.0, 9.0, 1.0, theme::hairline_strong());
         self.toolbar_rect = Some([x, y, w, bs + 2.0]);
         if self.react_for.as_deref() == Some(m.id.as_str()) {
@@ -832,7 +832,7 @@ impl RelayView {
             let click = ui.clicked(c, &id, bx, y + 1.0, bs, bs);
             let hv = ui.anim_on(&format!("{id}#h"), over, 16.0);
             let danger = *a == 3;
-            c.round(bx + 1.0, y + 2.0, bs - 2.0, bs - 2.0, 7.0, theme::alpha(if danger { 0xFFEF4444 } else { 0xFFFFFFFF }, hv * if danger { 0.18 } else { 0.1 }));
+            c.round(bx + 1.0, y + 2.0, bs - 2.0, bs - 2.0, 7.0, theme::alpha(if danger { 0xFFEF4444 } else { theme::text_strong() }, hv * if danger { 0.18 } else { 0.1 }));
             c.icon(
                 *icon,
                 13.5,
@@ -893,7 +893,7 @@ impl RelayView {
         x = x.max(8.0);
         self.picker_rect = Some([x, y, w, h]);
         c.shadow(x, y + 4.0, w, h, 14.0, 18.0, 0x99000000);
-        c.round(x, y, w, h, 14.0, 0xFF14151A);
+        c.round(x, y, w, h, 14.0, theme::panel());
         c.outline(x, y, w, h, 14.0, 1.0, theme::hairline_strong());
         let mut outside = true;
         for (i, e) in PALETTE.iter().enumerate() {
@@ -904,7 +904,7 @@ impl RelayView {
             }
             let hv = ui.anim_on(&format!("relay:pick:{i}#h"), over, 18.0);
             let size = 20.0 + 5.0 * (hv * 3.0).round() / 3.0;
-            c.round(bx + 1.0, y + pad + 1.0, cell - 2.0, cell - 2.0, 9.0, theme::alpha(0xFFFFFFFF, 0.08 * hv));
+            c.round(bx + 1.0, y + pad + 1.0, cell - 2.0, cell - 2.0, 9.0, theme::alpha(theme::subtle_hover(), hv));
             draw_emoji(c, e, bx + (cell - size) / 2.0, y + pad + (cell - size) / 2.0 - hv, size);
             if over {
                 ui.cursor_hand = true;
@@ -934,7 +934,7 @@ impl RelayView {
             }
             if visible(cy, ch, top, view_h) {
                 let over = ui.hover(c, cx, cy, cw, ch);
-                let fill = if mine { theme::alpha(0xFF60A5FA, if over { 0.3 } else { 0.2 }) } else if over { 0xFF26272D } else { theme::subtle() };
+                let fill = if mine { theme::alpha(0xFF60A5FA, if over { 0.3 } else { 0.2 }) } else if over { theme::panel_pressed() } else { theme::subtle() };
                 c.round(cx, cy, cw, ch, 11.0, fill);
                 c.outline(cx, cy, cw, ch, 11.0, 1.0, if mine { theme::alpha(0xFF60A5FA, 0.6) } else { theme::hairline() });
                 draw_emoji(c, &emoji, cx + 8.0, cy + 4.0, 14.0);
@@ -999,9 +999,9 @@ impl RelayView {
         }
         let id = if m.id.is_empty() { key.clone() } else { m.id.clone() };
         if md.failed {
-            c.round(x, y, 240.0, 54.0, 10.0, 0xFF121318);
+            c.round(x, y, 240.0, 54.0, 10.0, theme::panel());
             c.outline(x, y, 240.0, 54.0, 10.0, 1.0, theme::hairline());
-            c.text(font::MEDIUM, 11.5, "Picture unavailable", x + 14.0, y + 19.0, theme::text_muted());
+            c.text(font::MEDIUM, 11.5, "Couldn't load photo", x + 14.0, y + 19.0, theme::text_muted());
             if let Some(u) = &m.media_url
                 && ui.interactive
                 && ui.my >= top
@@ -1054,7 +1054,7 @@ impl RelayView {
         }
         let hint = "Click anywhere or press Esc to close";
         let hw = c.text_width(font::MEDIUM, 11.5, hint);
-        c.text(font::MEDIUM, 11.5, hint, (w_all - hw) / 2.0, h_all - 28.0, theme::text_secondary());
+        c.text(font::MEDIUM, 11.5, hint, (w_all - hw) / 2.0, h_all - 28.0, 0xB3FFFFFF);
         if let Some(u) = self.viewer_url.clone() {
             let (bw, bh) = (130.0, 28.0);
             if ui.button(c, "relay:lightbox:open", (w_all - bw) / 2.0, h_all - 64.0, bw, bh, "Open in browser", theme::I_GLOBE, ui::BTN_GLASS) {
@@ -1075,7 +1075,7 @@ impl RelayView {
             return;
         }
         c.shadow(x, y + 8.0, w, h, 16.0, 28.0, 0xAA000000);
-        c.round(x, y, w, h, 16.0, 0xFF101115);
+        c.round(x, y, w, h, 16.0, theme::panel());
         c.outline(x, y, w, h, 16.0, 1.0, theme::hairline_strong());
         self.gif_search.draw(ui, c, x + 12.0, y + 12.0, w - 24.0, 36.0, "Search GIFs", 12.5);
         let q = self.gif_search.value().trim().to_owned();
@@ -1227,7 +1227,7 @@ impl RelayView {
         let ph = 52.0 + if n == 0 { 96.0 } else { rows as f32 * (th + 8.0) } + 8.0;
         let (px, py) = ((right - pw).max(8.0), anchor_y - ph - 8.0);
         c.shadow(px, py + 6.0, pw, ph, 9.0, 28.0, 0x88000000);
-        c.round(px, py, pw, ph, 9.0, 0xFF121318);
+        c.round(px, py, pw, ph, 9.0, theme::panel());
         c.outline(px, py, pw, ph, 9.0, 1.0, theme::hairline_strong());
         c.text(font::SEMIBOLD, 13.0, "Screenshots", px + 14.0, py + 16.0, theme::text_strong());
         let gy = py + 46.0;
@@ -1242,13 +1242,13 @@ impl RelayView {
                     let (tx, ty) = (px + 12.0 + (i % 3) as f32 * (tile + 8.0), gy + (i / 3) as f32 * (th + 8.0));
                     let over = ui.hover(c, tx, ty, tile, th);
                     let hv = ui.anim_on(&format!("relay:shot:{i}"), over, 16.0);
-                    c.round(tx, ty, tile, th, 8.0, 0xFF08090C);
+                    c.round(tx, ty, tile, th, 8.0, theme::page());
                     let thumb = lock(&self.shot_thumbs).get(&format!("{}|{modified}", path.display())).cloned();
                     match thumb {
                         Some(img) => c.image_cover(&img, tx, ty, tile, th, 1.0, 0.0, 0.0, 0xFFFFFFFF),
                         None => ui.dots(c, tx + tile / 2.0, ty + th / 2.0, theme::text_muted()),
                     }
-                    c.outline(tx, ty, tile, th, 8.0, 1.0, theme::mix(theme::hairline(), 0xCCFFFFFF, hv));
+                    c.outline(tx, ty, tile, th, 8.0, 1.0, theme::mix(theme::hairline(), theme::accent(), hv));
                     if over {
                         ui.cursor_hand = true;
                         ui.tip(&format!("{}, {}", common::short_day(*modified), common::hhmm(*modified)));
@@ -1335,15 +1335,17 @@ fn gift_height(note: &[String]) -> f32 {
 }
 
 fn draw_gift(c: &mut Canvas, title: &str, note: &[String], x: f32, y: f32, w: f32, h: f32) {
-    c.round(x, y, w, h, 11.0, 0xFF21182D);
-    c.outline(x, y, w, h, 11.0, 1.0, 0xFF4C375D);
-    c.round(x + 12.0, y + 13.0, 30.0, 30.0, 8.0, 0xFF39284B);
-    c.round(x + 19.0, y + 24.0, 16.0, 12.0, 2.0, 0xFFD8B2FF);
-    c.fill(x + 18.0, y + 22.0, 18.0, 4.0, 0xFFECD9FE);
-    c.fill(x + 26.0, y + 22.0, 2.0, 14.0, 0xFF7C3AED);
-    c.text(font::MEDIUM, 10.0, "Native gift", x + 53.0, y + 9.0, 0xFFD8B2FF);
+    let fill = theme::mix(theme::panel(), 0xFFB26736, 0.22);
+    let accent = theme::readable_text(0xFFD9955A, fill);
+    c.round(x, y, w, h, 11.0, fill);
+    c.outline(x, y, w, h, 11.0, 1.0, theme::alpha(accent, 0.45));
+    c.round(x + 12.0, y + 13.0, 30.0, 30.0, 8.0, theme::alpha(accent, 0.22));
+    c.round(x + 19.0, y + 24.0, 16.0, 12.0, 2.0, accent);
+    c.fill(x + 18.0, y + 22.0, 18.0, 4.0, theme::mix(accent, theme::on_color(fill), 0.25));
+    c.fill(x + 26.0, y + 22.0, 2.0, 14.0, fill);
+    c.text(font::MEDIUM, 10.0, "GIFT", x + 53.0, y + 9.0, accent);
     let title = c.ellipsize(font::SEMIBOLD, 14.0, title, (w - 66.0).max(12.0));
-    c.text(font::SEMIBOLD, 14.0, &title, x + 53.0, y + 24.0, theme::text_strong());
+    c.text(font::SEMIBOLD, 14.0, &title, x + 53.0, y + 24.0, theme::on_color(fill));
     for (i, line) in note.iter().enumerate() {
         c.text(font::REGULAR, 11.0, line, x + 53.0, y + 47.0 + i as f32 * 15.0, theme::text_secondary());
     }

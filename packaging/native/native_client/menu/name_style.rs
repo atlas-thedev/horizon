@@ -297,7 +297,7 @@ impl Editor {
             .map_or_else(|| username.clone(), |style| style.label(username));
         let ink = preview
             .and_then(|style| style.color())
-            .map_or(theme::text_strong(), |rgb| 0xFF000000 | rgb);
+            .map_or(theme::text_strong(), |rgb| theme::readable_text(0xFF000000 | rgb, theme::panel_hover()));
         c.round(x, y + 178.0, w, 32.0, 8.0, theme::panel_hover());
         let label = c.ellipsize(font::SEMIBOLD, 13.0, &label, w - 24.0);
         c.text(font::SEMIBOLD, 13.0, &label, x + 12.0, y + 185.0, ink);

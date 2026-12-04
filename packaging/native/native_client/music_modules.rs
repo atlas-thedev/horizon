@@ -3,7 +3,7 @@
 
 use super::module::*;
 use super::music;
-use super::music_view::{cover_art, sound_bars};
+use super::music_view::{cover_art, sound_bars_colored};
 use super::setting::Setting;
 use crate::native_ui::{Canvas, font, theme};
 use std::sync::Arc;
@@ -66,20 +66,22 @@ impl Behaviour for NowPlaying {
             Some(t) => (t.title(), t.subtitle()),
             None => ("Your song".to_owned(), "Music".to_owned()),
         };
+        let ink = hud.color();
+        let muted = theme::alpha(ink, 0.62);
         let title = c.ellipsize(font::SEMIBOLD, 12.0 * s, &title, tw);
-        hud.text_face(c, font::SEMIBOLD, 12.0 * s, &title, tx, y + pad + 3.0 * s, hud.color());
+        hud.text_face(c, font::SEMIBOLD, 12.0 * s, &title, tx, y + pad + 3.0 * s, ink);
         let sub = c.ellipsize(font::REGULAR, 10.5 * s, &sub, tw);
-        c.text(font::REGULAR, 10.5 * s, &sub, tx, y + pad + 21.0 * s, theme::text_muted());
+        c.text(font::REGULAR, 10.5 * s, &sub, tx, y + pad + 21.0 * s, muted);
         // A small equaliser while it plays, the pause sign while it doesn't.
         let now = crate::native_ui::canvas::clock_ms();
         let (ex, ey) = (x + w - pad - 7.0 * s, y + pad + 10.0 * s);
         if on {
             for b in 0..3 {
                 let bh = (3.0 + 7.0 * (0.5 + 0.5 * ((now / (140.0 + f64::from(b) * 45.0) + f64::from(b) * 1.9).sin() as f32))) * s;
-                c.round(ex - 5.0 * s + b as f32 * 4.0 * s, ey + 5.0 * s - bh, 2.4 * s, bh, s, hud.color());
+                c.round(ex - 5.0 * s + b as f32 * 4.0 * s, ey + 5.0 * s - bh, 2.4 * s, bh, s, ink);
             }
         } else {
-            c.icon(theme::I_PAUSE, 11.0 * s, ex, ey, theme::text_muted());
+            c.icon(theme::I_PAUSE, 11.0 * s, ex, ey, muted);
         }
         let mut by = y + pad + cs + 7.0 * s;
         if m.bool("time") {
@@ -88,10 +90,10 @@ impl Behaviour for NowPlaying {
             let (l, r) = (music::time(pos), music::time(dur));
             let (lw, rw) = (c.text_width(font::MEDIUM, 9.0 * s, &l), c.text_width(font::MEDIUM, 9.0 * s, &r));
             let (bx, bw) = (x + pad + lw + 7.0 * s, w - pad * 2.0 - lw - rw - 14.0 * s);
-            c.text(font::MEDIUM, 9.0 * s, &l, x + pad, by - s, theme::text_muted());
-            c.text(font::MEDIUM, 9.0 * s, &r, x + w - pad - rw, by - s, theme::text_muted());
-            c.round(bx, by + 4.0 * s, bw, 3.0 * s, 1.5 * s, theme::subtle_hover());
-            c.round(bx, by + 4.0 * s, (bw * frac).max(3.0 * s), 3.0 * s, 1.5 * s, hud.color());
+            c.text(font::MEDIUM, 9.0 * s, &l, x + pad, by - s, muted);
+            c.text(font::MEDIUM, 9.0 * s, &r, x + w - pad - rw, by - s, muted);
+            c.round(bx, by + 4.0 * s, bw, 3.0 * s, 1.5 * s, theme::alpha(ink, 0.22));
+            c.round(bx, by + 4.0 * s, (bw * frac).max(3.0 * s), 3.0 * s, 1.5 * s, ink);
             by += 13.0 * s;
         }
         if m.bool("bars") {
@@ -103,7 +105,7 @@ impl Behaviour for NowPlaying {
             } else {
                 music::bars(&mut self.levels);
             }
-            sound_bars(c, &self.levels, x + pad, by, w - pad * 2.0, 12.0 * s, if on { 0.55 } else { 0.18 });
+            sound_bars_colored(c, &self.levels, x + pad, by, w - pad * 2.0, 12.0 * s, ink, if on { 0.55 } else { 0.18 });
         }
         true
     }

@@ -122,7 +122,7 @@ impl Onboarding {
                 )
                 .draw(c, 1.0);
         }
-        if dock > 0.68 {
+        if !welcome && dock > 0.68 {
             label(
                 c,
                 14.0,
@@ -133,17 +133,18 @@ impl Onboarding {
                 theme::alpha(theme::text_strong(), (dock - 0.68) / 0.32),
             );
         }
-        let skip = ui.button(
-            c,
-            "setup:skip",
-            w - edge - 104.0,
-            inset,
-            104.0,
-            32.0,
-            &tr("native.setup.skip", "Skip setup"),
-            0,
-            ui::BTN_GHOST,
-        );
+        let skip = self.step != Step::Shortcuts
+            && ui.button(
+                c,
+                "setup:skip",
+                w - edge - 92.0,
+                inset,
+                92.0,
+                32.0,
+                &tr("native.setup.skip", "Skip setup"),
+                0,
+                ui::BTN_GHOST,
+            );
 
         c.push_clip(0.0, top, w, (bottom - top).max(0.0));
         c.push_alpha(fade);
@@ -175,17 +176,17 @@ impl Onboarding {
 
         let next_w = 144.0f32.min(w * 0.43);
         let next_x = (w - next_w) / 2.0;
-        let back_w = 76.0f32.min((next_x - 20.0).max(28.0));
+        let back_w = 88.0f32.min((next_x - 20.0).max(28.0));
         let back = !welcome
             && ui.button(
                 c,
                 "setup:back",
-                (next_x - back_w - 8.0).max(4.0),
+                (next_x - back_w - 10.0).max(4.0),
                 controls,
                 back_w,
-                40.0,
+                44.0,
                 &tr("gui.back", "Back"),
-                0,
+                theme::I_CHEVRON_LEFT,
                 ui::BTN_GHOST,
             );
         let next_label = match self.step {
@@ -199,20 +200,23 @@ impl Onboarding {
             next_x,
             controls,
             next_w,
-            40.0,
+            44.0,
             &next_label,
             0,
             ui::BTN_PRIMARY,
         );
         for i in 0..3 {
-            let color = if i == self.step as usize {
+            let cur = self.step as usize;
+            let color = if i == cur {
                 theme::text_strong()
+            } else if i < cur {
+                theme::text_muted()
             } else {
                 theme::hairline_strong()
             };
             c.round(
                 w / 2.0 - 29.0 + i as f32 * 21.0,
-                h - inset + 1.0,
+                h - inset - 3.0,
                 16.0,
                 3.0,
                 1.5,
@@ -265,7 +269,7 @@ impl Onboarding {
         let description = if screens {
             tr(
                 "native.setup.screensHint",
-                "Change these any time in Settings.",
+                "You can change these in Settings > Screens.",
             )
         } else {
             tr(
@@ -350,17 +354,196 @@ impl Onboarding {
             for (i, (name, key)) in keys.iter().enumerate() {
                 let y = list_y + row * i as f32;
                 c.fill(list_x, y + row - 1.0, list_w, 1.0, theme::hairline());
-                label(c, 13.0, name, list_x + 4.0, y, row, theme::text_strong());
+                let lh = c.line_height(font::MEDIUM, 14.0);
+                c.text(font::MEDIUM, 14.0, name, list_x + 4.0, y + (row - lh) / 2.0, theme::text_strong());
                 let name = super::keys::name(*key);
-                let kw = c.text_width(font::SEMIBOLD, 12.0, &name) + 22.0;
+                let kw = (c.text_width(font::SEMIBOLD, 12.0, &name) + 22.0).max(34.0);
                 let x = list_x + list_w - kw - 3.0;
-                let y = y + (row - 24.0) / 2.0;
-                c.round(x, y, kw, 24.0, 6.0, theme::panel());
-                c.outline(x, y, kw, 24.0, 6.0, 1.0, theme::hairline_strong());
-                label(c, 12.0, &name, x + 11.0, y, 24.0, theme::text_strong());
+                let y = y + (row - 26.0) / 2.0;
+                c.round(x, y, kw, 26.0, 6.0, theme::panel());
+                c.outline(x, y, kw, 26.0, 6.0, 1.0, theme::hairline_strong());
+                let tw = c.text_width(font::SEMIBOLD, 12.0, &name);
+                label(c, 12.0, &name, x + (kw - tw) / 2.0, y, 26.0, theme::text_strong());
             }
         }
     }
+}
+
+const SCREEN_ROW: f32 = 60.0;
+const SCREEN_GAP: f32 = 8.0;
+const SCREEN_ICONS: [u32; 3] = [theme::I_HOME, theme::I_SERVER, theme::I_PAUSE];
+const SCREEN_NATIVE: [&str; 3] = [
+    "Native Home with your player, Quick Play and shortcuts",
+    "Native's server browser with partnered servers",
+    "Native's game menu",
+];
+const SCREEN_VANILLA: [&str; 3] = [
+    "Minecraft's title screen with Native's buttons",
+    "Minecraft's server list with partnered servers",
+    "Minecraft's game menu with Native's buttons",
+];
+
+pub(super) fn screen_choices_height() -> f32 {
+    3.0 * SCREEN_ROW + 2.0 * SCREEN_GAP
+}
+
+pub(super) fn screen_choices_shortcuts(
+    ui: &mut Ui,
+    c: &mut Canvas,
+    id: &str,
+    cfg: &mut UiConfig,
+    right: f32,
+    y: f32,
+) -> bool {
+    let (bw, bh) = (104.0, 30.0);
+    let all_native_on = cfg.custom_title && cfg.custom_servers && cfg.custom_pause;
+    let all_vanilla_on = !cfg.custom_title && !cfg.custom_servers && !cfg.custom_pause;
+    let all_native = choice_pill(
+        ui,
+        c,
+        &format!("{id}:all-native"),
+        right - 2.0 * bw - 8.0,
+        y,
+        bw,
+        bh,
+        &tr("native.setup.allNative", "All Native"),
+        all_native_on,
+    );
+    let all_vanilla = choice_pill(
+        ui,
+        c,
+        &format!("{id}:all-vanilla"),
+        right - bw,
+        y,
+        bw,
+        bh,
+        &tr("native.setup.allVanilla", "All Vanilla"),
+        all_vanilla_on,
+    );
+    if all_native || all_vanilla {
+        cfg.custom_title = all_native;
+        cfg.custom_servers = all_native;
+        cfg.custom_pause = all_native;
+        return true;
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn choice_pill(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, h: f32, text: &str, on: bool) -> bool {
+    let over = ui.hover(c, x, y, w, h);
+    let hv = ui.anim_on(&format!("{id}#h"), over, 16.0);
+    let sel = ui.anim_on(&format!("{id}#on"), on, 12.0);
+    c.round(
+        x,
+        y,
+        w,
+        h,
+        h / 2.0,
+        theme::mix(theme::mix(theme::subtle(), theme::subtle_hover(), hv), theme::panel_pressed(), sel),
+    );
+    c.outline(
+        x,
+        y,
+        w,
+        h,
+        h / 2.0,
+        1.0,
+        theme::mix(theme::hairline_strong(), theme::border_hover(), hv.max(sel)),
+    );
+    let tw = c.text_width(font::SEMIBOLD, 11.5, text);
+    let lh = c.line_height(font::SEMIBOLD, 11.5);
+    c.text(
+        font::SEMIBOLD,
+        11.5,
+        text,
+        x + (w - tw) / 2.0,
+        y + (h - lh) / 2.0,
+        theme::mix(theme::text_secondary(), theme::text_strong(), hv.max(sel)),
+    );
+    ui.clicked(c, id, x, y, w, h)
+}
+
+pub(super) fn screen_choices_rows(
+    ui: &mut Ui,
+    c: &mut Canvas,
+    id: &str,
+    cfg: &mut UiConfig,
+    x: f32,
+    y: f32,
+    w: f32,
+) -> bool {
+    let labels = [
+        tr("native.setup.titleScreen", "Title screen"),
+        tr("menu.multiplayer", "Multiplayer"),
+        tr("native.setup.pauseScreen", "Pause screen"),
+    ];
+    let mut values = [cfg.custom_title, cfg.custom_servers, cfg.custom_pause];
+    let before = values;
+    for (i, value) in values.iter_mut().enumerate() {
+        let ry = y + i as f32 * (SCREEN_ROW + SCREEN_GAP);
+        let row_id = format!("{id}:{i}");
+        let hv = ui.anim_on(&format!("{row_id}#h"), ui.hover(c, x, ry, w, SCREEN_ROW), 12.0);
+        c.round(x, ry, w, SCREEN_ROW, 14.0, theme::mix(theme::subtle(), theme::subtle_hover(), hv));
+        c.outline(x, ry, w, SCREEN_ROW, 14.0, 1.0, theme::mix(theme::hairline(), theme::hairline_strong(), hv));
+        c.icon(SCREEN_ICONS[i], 17.0, x + 30.0, ry + SCREEN_ROW / 2.0, theme::text_strong());
+        let seg_w = 204.0f32.min(w * 0.42);
+        let seg_h = 34.0;
+        let tx = x + 54.0;
+        let text_w = (w - (tx - x) - seg_w - 30.0).max(40.0);
+        c.text(font::SEMIBOLD, 14.0, &labels[i], tx, ry + 12.0, theme::text_strong());
+        let detail = if *value { SCREEN_NATIVE[i] } else { SCREEN_VANILLA[i] };
+        let detail = c.ellipsize(font::REGULAR, 11.5, detail, text_w);
+        c.text(font::REGULAR, 11.5, &detail, tx, ry + 32.0, theme::text_secondary());
+        if let Some(pick) = choice_segmented(
+            ui,
+            c,
+            &row_id,
+            x + w - seg_w - 13.0,
+            ry + (SCREEN_ROW - seg_h) / 2.0,
+            seg_w,
+            seg_h,
+            *value,
+        ) {
+            *value = pick;
+        }
+    }
+    if before != values {
+        [cfg.custom_title, cfg.custom_servers, cfg.custom_pause] = values;
+        return true;
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn choice_segmented(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, h: f32, left: bool) -> Option<bool> {
+    let half = w / 2.0;
+    let pos = ui.anim(&format!("{id}#seg"), if left { 0.0 } else { 1.0 }, 16.0);
+    c.round(x, y, w, h, h / 2.0, theme::panel());
+    c.outline(x, y, w, h, h / 2.0, 1.0, theme::hairline_strong());
+    let kx = x + 3.0 + pos * (half - 3.0);
+    c.round(kx, y + 3.0, half - 3.0, h - 6.0, (h - 6.0) / 2.0, theme::accent());
+    let native = tr("native.setup.native", "Native");
+    let vanilla = tr("native.setup.vanilla", "Vanilla");
+    let labels = [native.as_str(), vanilla.as_str()];
+    let mut picked = None;
+    for (s, text) in labels.iter().enumerate() {
+        let sx = x + s as f32 * half;
+        let over = ui.hover(c, sx, y, half, h);
+        let on = (1.0 - (pos - s as f32).abs()).clamp(0.0, 1.0);
+        let fg = theme::mix(
+            if over { theme::text_strong() } else { theme::text_secondary() },
+            theme::solid_fg(),
+            on,
+        );
+        let tw = c.text_width(font::SEMIBOLD, 12.5, text);
+        let lh = c.line_height(font::SEMIBOLD, 12.5);
+        c.text(font::SEMIBOLD, 12.5, text, sx + (half - tw) / 2.0, y + (h - lh) / 2.0, fg);
+        if ui.clicked(c, &format!("{id}:{s}"), sx, y, half, h) {
+            picked = Some(s == 0);
+        }
+    }
+    picked
 }
 
 pub(super) fn screen_choices(
@@ -376,81 +559,43 @@ pub(super) fn screen_choices(
         tr("menu.multiplayer", "Multiplayer"),
         tr("native.setup.pauseScreen", "Pause screen"),
     ];
+    let mut changed = screen_choices_shortcuts(ui, c, id, cfg, x + w, y);
     let mut values = [cfg.custom_title, cfg.custom_servers, cfg.custom_pause];
     let before = values;
-    let labels_w = (w * 0.48).min(210.0);
-    let pw = (w * 0.32).min(104.0);
-    let right = x + w;
-    let title = tr("native.setup.allNative", "All Native");
-    if ui.button(
-        c,
-        &format!("{id}:screens:native"),
-        right - pw * 2.0 - 6.0,
-        y,
-        pw,
-        28.0,
-        &title,
-        0,
-        ui::BTN_GHOST,
-    ) {
-        values = [true; 3];
-    }
-    let title = tr("native.setup.allVanilla", "All Vanilla");
-    if ui.button(
-        c,
-        &format!("{id}:screens:vanilla"),
-        right - pw,
-        y,
-        pw,
-        28.0,
-        &title,
-        0,
-        ui::BTN_GHOST,
-    ) {
-        values = [false; 3];
-    }
-    let native = tr("native.setup.native", "Native");
-    let vanilla = tr("native.setup.vanilla", "Vanilla");
+    let options_w = 196.0f32.min(w * 0.49);
+    let options_h = (row - 6.0).min(32.0);
     for (i, value) in values.iter_mut().enumerate() {
-        let y = y + 34.0 + row * i as f32;
+        let ry = y + 36.0 + row * i as f32;
+        let mid_y = ry + row / 2.0;
         if focus == Some(i) {
-            c.round(x, y + 1.0, w, row - 2.0, 8.0, theme::panel());
+            c.round(x, ry + 2.0, w, row - 4.0, 8.0, theme::panel_hover());
             if ui.interactive && ui.key(32) {
                 *value = !*value;
             }
         }
-        c.fill(x, y + row - 1.0, w, 1.0, theme::hairline());
-        let name = c.ellipsize(font::SEMIBOLD, 12.0, &labels[i], labels_w - 8.0);
-        label(c, 12.0, &name, x + 4.0, y, row, theme::text_strong());
-        let bw = ((w - labels_w - 8.0) / 2.0).min(92.0);
-        let bh = row.min(33.0) - 4.0;
-        let top = y + (row - bh) / 2.0;
-        for (on, label, bx) in [
-            (true, &native, right - 2.0 * bw - 4.0),
-            (false, &vanilla, right - bw),
-        ] {
-            let style = if on == *value {
-                ui::BTN_PRIMARY
-            } else {
-                ui::BTN_GHOST
-            };
-            if ui.button(
-                c,
-                &format!("{id}:screen:{i}:{on}"),
-                bx,
-                top,
-                bw,
-                bh,
-                label,
-                0,
-                style,
-            ) {
-                *value = on;
-            }
+        c.fill(x, ry + row - 1.0, w, 1.0, theme::hairline());
+        c.icon(SCREEN_ICONS[i], 15.0, x + 12.0, mid_y, theme::text_secondary());
+        let name = c.ellipsize(font::MEDIUM, 13.0, &labels[i], (w - options_w - 40.0).max(40.0));
+        let lh = c.line_height(font::MEDIUM, 13.0);
+        c.text(font::MEDIUM, 13.0, &name, x + 28.0, mid_y - lh / 2.0, theme::text_strong());
+        if let Some(pick) = choice_segmented(
+            ui,
+            c,
+            &format!("{id}:screen:{i}"),
+            x + w - options_w - 3.0,
+            mid_y - options_h / 2.0,
+            options_w,
+            options_h,
+            *value,
+        ) {
+            *value = pick;
         }
     }
     if before != values {
         [cfg.custom_title, cfg.custom_servers, cfg.custom_pause] = values;
+        changed = true;
+    }
+    if changed {
         cfg.save();
     }
 }

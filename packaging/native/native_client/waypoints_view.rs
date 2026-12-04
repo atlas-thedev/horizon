@@ -2,7 +2,6 @@
 //! (mirrors the Java mod's `WaypointsView`).
 
 use super::keys;
-use super::menu::{CARD, CARD_HOVER};
 use super::scroll::Scroll;
 use super::textfield::TextField;
 use super::ui::{self, Ui};
@@ -12,7 +11,6 @@ use horizon_client::native_ui::canvas::clock_ms;
 use horizon_client::native_ui::{Canvas, font, theme};
 
 const ROW: f32 = 56.0;
-const MODAL_BG: u32 = 0xEE0B0C10;
 const CHECK_BLUE: u32 = 0xFF2563EB;
 const HUE_STOPS: [u32; 7] = [0xFFFF0000, 0xFFFFFF00, 0xFF00FF00, 0xFF00FFFF, 0xFF0000FF, 0xFFFF00FF, 0xFFFF0000];
 
@@ -180,7 +178,10 @@ impl WaypointsView {
             "Not in a world".into()
         };
         c.text(font::SEMIBOLD, 14.0, &title, x, y + 2.0, theme::text_strong());
-        let hint = if in_world {
+        let wp_enabled = modules.get(waypoints_module::ID).is_some_and(|m| m.state.enabled);
+        let hint = if !wp_enabled {
+            "Waypoints are switched off in Mods, so they are not drawn in the world.".into()
+        } else if in_world {
             format!("Press {key} to create a waypoint where you stand, hold it to mark the block you look at.")
         } else {
             "Join a world to add waypoints. These are the ones you saved before.".into()
@@ -188,15 +189,15 @@ impl WaypointsView {
         c.text(font::MEDIUM, 11.5, &hint, x, y + 24.0, theme::text_muted());
         let mut bx = x + w;
         if let Some(wk) = here.world.as_deref() {
-            bx -= 114.0;
-            if ui.button(c, "waypoints:add", bx, y, 114.0, 34.0, "Add here", theme::I_PLUS, ui::BTN_PRIMARY) {
+            bx -= 118.0;
+            if ui.button(c, "waypoints:add", bx, y, 118.0, 34.0, "Add here", theme::I_PLUS, ui::BTN_PRIMARY) {
                 self.open_create_state(wk, &dim, here.pos, false);
                 self.name.focus(ui);
                 self.name.select_all();
                 self.focus_name_pending = false;
             }
-            bx -= 154.0;
-            if ui.button(c, "waypoints:paste", bx, y, 146.0, 34.0, "Paste coords", theme::I_MAP_PIN, ui::BTN_GLASS) {
+            bx -= 158.0;
+            if ui.button(c, "waypoints:paste", bx, y, 150.0, 34.0, "Paste coordinates", theme::I_MAP_PIN, ui::BTN_GLASS) {
                 let clip = ui.clip_in.clone();
                 self.paste(wk, &dim, here.pos, &clip);
             }
@@ -245,12 +246,12 @@ impl WaypointsView {
                 return;
             }
         } else {
-            if chip(ui, c, "waypoints:dims:all", x, ty, 78.0, "All", self.all_dims) {
+            if chip(ui, c, "waypoints:dims:all", x, ty, 84.0, "All", self.all_dims) {
                 self.all_dims = true;
             }
             let d = waypoints::dimension_name(&dim);
             let dw = c.text_width(font::MEDIUM, 11.5, &d) + 26.0;
-            if chip(ui, c, "waypoints:dims:here", x + 84.0, ty, dw, &d, !self.all_dims) {
+            if chip(ui, c, "waypoints:dims:here", x + 90.0, ty, dw, &d, !self.all_dims) {
                 self.all_dims = false;
             }
         }
@@ -326,18 +327,19 @@ impl WaypointsView {
     fn row(&mut self, ui: &mut Ui, c: &mut Canvas, world: &str, p: &Point, x: f32, y: f32, w: f32, me: Option<[f64; 3]>, dim: &str) -> bool {
         let id = format!("waypoints:row:{}", p.id);
         let over = ui.hover(c, x, y, w, ROW);
-        c.round(x, y, w, ROW, 10.0, if over { CARD_HOVER } else { CARD });
-        c.outline(x, y, w, ROW, 10.0, 1.0, theme::hairline());
+        let fill = if over { theme::panel_hover() } else { theme::surface() };
+        c.round(x, y, w, ROW, 12.0, fill);
+        c.outline(x, y, w, ROW, 12.0, 1.0, theme::hairline());
         let cy = y + ROW / 2.0;
         let col = waypoints::live_color(p, ui.now);
-        c.push_alpha(if p.visible { 1.0 } else { 0.45 });
-        c.round(x + 14.0, cy - 14.0, 28.0, 28.0, 7.0, theme::alpha(col, 0.20));
-        c.outline(x + 14.0, cy - 14.0, 28.0, 28.0, 7.0, 1.2, theme::alpha(col, 0.92));
-        c.icon(waypoints::ICONS[p.icon.min(waypoints::ICONS.len() - 1)], 13.0, x + 28.0, cy, col);
+        let icon_col = if p.visible { theme::readable_text(col, fill) } else { theme::text_muted() };
+        c.round(x + 14.0, cy - 14.0, 28.0, 28.0, 7.0, theme::alpha(col, if p.visible { 0.20 } else { 0.08 }));
+        c.outline(x + 14.0, cy - 14.0, 28.0, 28.0, 7.0, 1.2, theme::alpha(icon_col, if p.visible { 0.92 } else { 0.45 }));
+        c.icon(waypoints::ICONS[p.icon.min(waypoints::ICONS.len() - 1)], 13.0, x + 28.0, cy, icon_col);
         let tx = x + 54.0;
         let name = c.ellipsize(font::SEMIBOLD, 13.0, &p.name, w - 240.0);
-        c.text(font::SEMIBOLD, 13.0, &name, tx, y + 10.0, theme::text_strong());
-        let mut sub = format!("({}, {}, {})  \u{B7}  {}", p.x, p.y, p.z, waypoints::dimension_name(&p.dim));
+        c.text(font::SEMIBOLD, 13.0, &name, tx, y + 10.0, theme::on_color(fill));
+        let mut sub = format!("{} {} {}  \u{B7}  {}", p.x, p.y, p.z, waypoints::dimension_name(&p.dim));
         if p.chroma {
             sub.push_str("  \u{B7}  Chroma");
         }
@@ -352,7 +354,6 @@ impl WaypointsView {
         }
         let sub = c.ellipsize(font::MEDIUM, 11.0, &sub, w - 210.0);
         c.text(font::MEDIUM, 11.0, &sub, tx, y + 30.0, theme::text_muted());
-        c.pop_alpha();
 
         // Actions, right to left
         let bs = 32.0;
@@ -468,8 +469,8 @@ impl WaypointsView {
         let mx = bx + (bw - mw) / 2.0;
         let my = by + (bh - mh) / 2.0;
 
-        // Dark glass modal card
-        c.round(mx, my, mw, mh, 12.0, MODAL_BG);
+        // Modal card
+        c.round(mx, my, mw, mh, 12.0, theme::panel());
         c.outline(mx, my, mw, mh, 12.0, 1.0, theme::hairline_strong());
 
         // Header
@@ -508,7 +509,7 @@ impl WaypointsView {
         let sw_x = hex_x - 24.0;
         draw_checker(c, sw_x, col_y + 2.0, 18.0, 18.0, 4.5);
         c.round(sw_x, col_y + 2.0, 18.0, 18.0, 4.0, preview_argb);
-        c.outline(sw_x, col_y + 2.0, 18.0, 18.0, 4.0, 1.0, 0x66FFFFFF);
+        c.outline(sw_x, col_y + 2.0, 18.0, 18.0, 4.0, 1.0, theme::hairline_strong());
         let hex_focused_before = self.hex_field.focused(ui);
         let hex_before = self.hex_field.value();
         if self.hex_field.draw(ui, c, hex_x, col_y - 1.0, hex_w, 24.0, "#aarrggbb", 11.0) {
@@ -537,7 +538,7 @@ impl WaypointsView {
         c.text(font::MEDIUM, 11.5, "Chroma", lx, py + 4.0, theme::text_secondary());
         let (chk_x, chk_y) = (lx + lw - 18.0, py + 2.0);
         let over_chk = ui.hover(c, chk_x - 4.0, chk_y - 2.0, 24.0, 22.0);
-        c.round(chk_x, chk_y, 18.0, 18.0, 4.0, if self.chroma { CHECK_BLUE } else if over_chk { 0xDD1A1D26 } else { 0xCC111319 });
+        c.round(chk_x, chk_y, 18.0, 18.0, 4.0, if self.chroma { CHECK_BLUE } else if over_chk { theme::panel_hover() } else { theme::surface() });
         c.outline(chk_x, chk_y, 18.0, 18.0, 4.0, 1.0, if self.chroma { 0x6693C5FD } else { theme::hairline_strong() });
         if self.chroma {
             c.icon(theme::I_CHECK, 11.0, chk_x + 9.0, chk_y + 9.0, 0xFFFFFFFF);
@@ -564,17 +565,17 @@ impl WaypointsView {
             self.chroma_speed = (1.0_f32 + t * 99.0_f32).round().clamp(1.0, 100.0) as i32;
         }
         let spd_frac = (self.chroma_speed - 1) as f32 / 99.0;
-        c.round(lx, sl_y, lw, 4.0, 2.0, 0xFF23262F);
+        c.round(lx, sl_y, lw, 4.0, 2.0, theme::subtle_hover());
         c.round(lx, sl_y, (lw * spd_frac).max(4.0), 4.0, 2.0, 0xFF3B82F6);
-        c.circle(lx + lw * spd_frac, sl_y + 2.0, 5.5, 0xFFFFFFFF);
+        c.circle(lx + lw * spd_frac, sl_y + 2.0, 5.5, theme::text_strong());
         c.circle(lx + lw * spd_frac, sl_y + 2.0, 3.5, 0xFF3B82F6);
 
         // Type selector (< Wave >)
         let typ_y = py + 76.0;
         c.text(font::MEDIUM, 11.0, "Type", lx, typ_y, theme::text_muted());
         let (pill_y, pill_h) = (typ_y + 18.0, 26.0);
-        c.round(lx, pill_y, lw, pill_h, 6.0, 0xCC111319);
-        c.outline(lx, pill_y, lw, pill_h, 6.0, 1.0, theme::hairline());
+        c.round(lx, pill_y, lw, pill_h, 6.0, theme::surface());
+        c.outline(lx, pill_y, lw, pill_h, 6.0, 1.0, theme::hairline_strong());
         if ui.clicked(c, "wp:type:prev", lx, pill_y, 22.0, pill_h) {
             self.chroma_type = (self.chroma_type + waypoints::CHROMA_TYPES.len() - 1) % waypoints::CHROMA_TYPES.len();
         }
@@ -627,7 +628,7 @@ impl WaypointsView {
         let pure_hue = waypoints::hsv_to_argb(self.hue, 1.0, 1.0, 255);
         c.gradient_h(sv_x, py, sv_w, ph, 0xFFFFFFFF, pure_hue);
         c.gradient_v(sv_x, py, sv_w, ph, 0x00000000, 0xFF000000);
-        c.outline(sv_x, py, sv_w, ph, 2.0, 1.0, 0xAAFFFFFF);
+        c.outline(sv_x, py, sv_w, ph, 2.0, 1.0, theme::hairline_strong());
         let cur_x = sv_x + self.sat * sv_w;
         let cur_y = py + (1.0 - self.val) * ph;
         c.circle(cur_x, cur_y, 5.5, 0xCC000000);
@@ -684,9 +685,9 @@ impl WaypointsView {
             let sel = !self.chroma && (col & 0x00FF_FFFF) == cur_rgb;
             c.round(sx, sy, pre_size, pre_size, 4.0, col);
             if sel {
-                c.outline(sx - 1.0, sy - 1.0, pre_size + 2.0, pre_size + 2.0, 4.5, 1.5, 0xFFFFFFFF);
+                c.outline(sx - 1.0, sy - 1.0, pre_size + 2.0, pre_size + 2.0, 4.5, 1.5, theme::text_strong());
             } else if over {
-                c.outline(sx, sy, pre_size, pre_size, 4.0, 1.0, 0xBBFFFFFF);
+                c.outline(sx, sy, pre_size, pre_size, 4.0, 1.0, theme::border_hover());
             }
             if ui.clicked(c, &format!("wp:preset:{i}"), sx, sy, pre_size, pre_size) {
                 let [h, s, v] = waypoints::argb_to_hsv(col);
@@ -804,7 +805,7 @@ impl WaypointsView {
         let lh = c.line_height(font::MEDIUM, 11.5);
         let (nx, ny) = (x + (w - tw) / 2.0, y + h - lh - 16.0);
         c.push_alpha(a);
-        c.round(nx - 14.0, ny - 8.0, tw + 28.0, lh + 16.0, 10.0, 0xE6101114);
+        c.round(nx - 14.0, ny - 8.0, tw + 28.0, lh + 16.0, 10.0, theme::panel());
         c.outline(nx - 14.0, ny - 8.0, tw + 28.0, lh + 16.0, 10.0, 1.0, theme::hairline_strong());
         c.text(font::MEDIUM, 11.5, &text, nx, ny, theme::text_strong());
         c.pop_alpha();
@@ -873,7 +874,7 @@ fn world_name(key: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 fn chip(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, label: &str, on: bool) -> bool {
     let over = ui.hover(c, x, y, w, 28.0);
-    c.round(x, y, w, 28.0, 14.0, if on { 0x33FFFFFF } else if over { theme::subtle_hover() } else { 0x14FFFFFF });
+    c.round(x, y, w, 28.0, 14.0, if on { theme::panel_pressed() } else if over { theme::subtle_hover() } else { theme::subtle() });
     if on {
         c.outline(x, y, w, 28.0, 14.0, 1.0, theme::hairline_strong());
     }

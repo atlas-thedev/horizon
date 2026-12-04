@@ -4,6 +4,7 @@ use super::super::{
     textfield::TextField,
     ui::{self, Ui},
     uiconfig::UiConfig,
+    widgets::Widgets,
 };
 use horizon_client::native_ui::{Canvas, font, theme};
 
@@ -35,100 +36,73 @@ impl Editor {
         false
     }
 
-    pub fn height(&self) -> f32 {
-        if self.custom_open { 492.0 } else { 321.0 }
+    pub fn height(&self, w: f32) -> f32 {
+        let inner = (w - 36.0).max(160.0);
+        let columns = (((inner + 8.0) / 140.0) as usize).max(2);
+        let rows = PRESETS.len().div_ceil(columns);
+        156.0 + rows as f32 * 52.0 + if self.custom_open { 164.0 } else { 0.0 }
     }
 
     pub fn draw(&mut self, ui: &mut Ui, c: &mut Canvas, cfg: &mut UiConfig, [x, y, w]: [f32; 3]) {
         let mut preference = cfg.game_theme.clone().unwrap_or_default();
-        let mw = (w - 12.0) / 3.0;
-        let modes = [
-            ("system", tr("native.theme.system", "System")),
-            ("light", tr("native.theme.light", "Light")),
-            ("dark", tr("native.theme.dark", "Dark")),
-        ];
-        for (i, (id, label)) in modes.iter().enumerate() {
-            let style = if *id == preference.mode {
-                ui::BTN_PRIMARY
-            } else {
-                ui::BTN_GLASS
-            };
-            if ui.button(
-                c,
-                &format!("theme:mode:{id}"),
-                x + i as f32 * (mw + 6.0),
-                y,
-                mw,
-                28.0,
-                label,
-                0,
-                style,
-            ) {
-                preference.mode = (*id).into();
-                game_theme::choose(cfg, preference.clone());
-            }
+        let inner = w;
+        let mode_ids = ["system", "dark", "light"];
+        let sys_l = tr("native.theme.system", "System");
+        let dark_l = tr("native.theme.dark", "Dark");
+        let light_l = tr("native.theme.light", "Light");
+        let modes = [sys_l.as_str(), dark_l.as_str(), light_l.as_str()];
+        let mode = mode_ids.iter().position(|id| *id == preference.mode).unwrap_or(0);
+        let selected_mode = Widgets::segmented(ui, c, "theme:mode", x, y, inner.min(272.0), 34.0, &modes, mode);
+        if selected_mode != mode {
+            preference.mode = mode_ids[selected_mode].into();
+            game_theme::choose(cfg, preference.clone());
         }
-        let gap = 6.0;
-        let pw = (w - 2.0 * gap) / 3.0;
-        for (i, (id, title, colors)) in PRESETS.iter().enumerate() {
-            let px = x + (i % 3) as f32 * (pw + gap);
-            let py = y + 39.0 + (i / 3) as f32 * 36.0;
-            let selection = *id == preference.preset && preference.custom.is_none();
-            if ui.clicked(c, &format!("theme:preset:{id}"), px, py, pw, 30.0) {
+
+        let columns = (((inner + 8.0) / 140.0) as usize).max(2);
+        let rows = PRESETS.len().div_ceil(columns);
+        let item_w = (inner - (columns - 1) as f32 * 8.0) / columns as f32;
+        for (i, (id, title, _)) in PRESETS.iter().enumerate() {
+            let bx = x + (i % columns) as f32 * (item_w + 8.0);
+            let by = y + 48.0 + (i / columns) as f32 * 52.0;
+            let active = *id == preference.preset && preference.custom.is_none();
+            if ui.clicked(c, &format!("theme:preset:{id}"), bx, by, item_w, 44.0) {
                 preference.preset = (*id).into();
                 preference.custom = None;
                 game_theme::choose(cfg, preference.clone());
+                self.custom_open = false;
+                self.invalid = false;
             }
-            c.round(px, py, pw, 30.0, 7.0, theme::panel_hover());
-            c.outline(
-                px,
-                py,
-                pw,
-                30.0,
-                7.0,
-                1.0,
-                if selection {
-                    theme::accent()
-                } else {
-                    theme::hairline_strong()
-                },
-            );
-            let tx = if pw >= 86.0 {
-                c.circle(px + 12.0, py + 15.0, 5.0, 0xFF000000 | colors[2]);
-                24.0
-            } else {
-                6.0
-            };
-            let title = c.ellipsize(font::MEDIUM, 11.5, title, pw - tx - 4.0);
-            c.text(
-                font::MEDIUM,
-                11.5,
-                &title,
-                px + tx,
-                py + 8.0,
-                theme::text_strong(),
-            );
+            let [page, surface, accent] = Preference::preview_colors(i, &preference);
+            c.round(bx, by, item_w, 44.0, 9.0, if active { theme::panel_pressed() } else { theme::surface() });
+            c.outline(bx, by, item_w, 44.0, 9.0, 1.0, if active { theme::accent() } else { theme::hairline() });
+            c.round(bx + 8.0, by + 8.0, 29.0, 28.0, 6.0, page);
+            c.outline(bx + 8.0, by + 8.0, 29.0, 28.0, 6.0, 1.0, theme::hairline_strong());
+            c.round(bx + 12.0, by + 14.0, 21.0, 16.0, 3.0, surface);
+            c.circle(bx + 26.0, by + 22.0, 4.0, accent);
+            let shown = c.ellipsize(font::SEMIBOLD, 11.5, title, (item_w - 52.0).max(0.0));
+            let lh = c.line_height(font::SEMIBOLD, 11.5);
+            c.text(font::SEMIBOLD, 11.5, &shown, bx + 45.0, by + (44.0 - lh) / 2.0, theme::text_strong());
         }
-        let customize = tr("native.theme.custom", "Custom colors");
-        if ui.button(
-            c,
-            "theme:custom",
-            x,
-            y + 225.0,
-            w.min(135.0),
-            30.0,
-            &customize,
-            0,
-            ui::BTN_GLASS,
-        ) {
+
+        let next = y + 47.0 + rows as f32 * 52.0;
+        let btn_label = if self.custom_open {
+            tr("native.theme.closeEditor", "Close editor")
+        } else {
+            tr("native.theme.custom", "Custom colors")
+        };
+        if ui.button(c, "theme:edit", x, next, inner.min(142.0), 34.0, &btn_label, theme::I_BRUSH, ui::BTN_GLASS) {
             self.custom_open = !self.custom_open;
             self.load_fields(&preference);
             self.invalid = false;
         }
+        if cfg.game_theme_dirty {
+            let status = c.ellipsize(font::MEDIUM, 10.5, "Syncing appearance\u{2026}", (inner - 155.0).max(0.0));
+            c.text(font::MEDIUM, 10.5, &status, x + 155.0, next + 9.0, theme::text_muted());
+        }
         if !self.custom_open {
             return;
         }
-        let (fw, top) = ((w - 10.0) / 2.0, y + 268.0);
+        let col = (inner - 16.0) / 3.0;
         let labels = [
             tr("native.theme.background", "Background"),
             tr("native.theme.surface", "Surface"),
@@ -136,31 +110,22 @@ impl Editor {
             tr("native.theme.border", "Border (optional)"),
             tr("native.theme.glow", "Glow (optional)"),
         ];
-        for (i, field) in self.fields.iter_mut().enumerate() {
-            let fx = x + (i % 2) as f32 * (fw + 10.0);
-            let fy = top + (i / 2) as f32 * 44.0;
-            c.text(
-                font::MEDIUM,
-                11.0,
-                &labels[i],
-                fx,
-                fy,
-                theme::text_secondary(),
-            );
-            field.draw(ui, c, fx, fy + 15.0, fw, 26.0, "#RRGGBB", 11.5);
+        for i in 0..3 {
+            let bx = x + i as f32 * (col + 8.0);
+            let by = next + 46.0;
+            c.text(font::MEDIUM, 11.0, &labels[i], bx, by, theme::text_secondary());
+            self.fields[i].draw(ui, c, bx, by + 18.0, col, 32.0, "#000000", 12.0);
         }
-        let apply = tr("native.theme.apply", "Apply colors");
-        if ui.button(
-            c,
-            "theme:apply",
-            x,
-            top + 138.0,
-            122.0f32.min(w),
-            30.0,
-            &apply,
-            0,
-            ui::BTN_PRIMARY,
-        ) {
+        let col2 = (inner - 8.0) / 2.0;
+        for i in 3..5 {
+            let bx = x + (i - 3) as f32 * (col2 + 8.0);
+            let by = next + 102.0;
+            c.text(font::MEDIUM, 11.0, &labels[i], bx, by, theme::text_secondary());
+            self.fields[i].draw(ui, c, bx, by + 18.0, col2, 30.0, "#RRGGBB", 11.5);
+        }
+        let apply = tr("native.theme.apply", "Apply");
+        let apply_y = next + 158.0;
+        if ui.button(c, "theme:apply", x, apply_y, 88.0f32.min(inner), 34.0, &apply, theme::I_CHECK, ui::BTN_PRIMARY) {
             if let Some(custom) = self.custom() {
                 preference.custom = Some(custom);
                 game_theme::choose(cfg, preference);
@@ -169,21 +134,20 @@ impl Editor {
                 self.invalid = true;
             }
         }
-        if self.invalid {
-            let text = tr(
-                "native.theme.invalid",
-                "Use six-digit hex colors such as #0a0a0a.",
-            );
-            let text = c.ellipsize(font::REGULAR, 11.0, &text, w - 134.0);
-            c.text(
-                font::REGULAR,
-                11.0,
-                &text,
-                x + 134.0,
-                top + 146.0,
-                theme::text_secondary(),
-            );
-        }
+        let detail = if self.invalid {
+            tr("native.theme.invalid", "Enter colors as #RRGGBB.")
+        } else {
+            tr("native.theme.autoText", "Text color adjusts automatically.")
+        };
+        let detail = c.ellipsize(font::MEDIUM, 11.0, &detail, (inner - 105.0).max(0.0));
+        c.text(
+            font::MEDIUM,
+            11.0,
+            &detail,
+            x + 98.0,
+            apply_y + 9.0,
+            if self.invalid { theme::DANGER } else { theme::text_muted() },
+        );
     }
 
     fn load_fields(&mut self, preference: &Preference) {

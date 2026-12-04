@@ -67,7 +67,7 @@ impl Toasts {
             c.push_alpha(a);
             let cx = x + slide;
             c.shadow(cx, y + 3.0, w, h, 14.0, 14.0, 0x66000000);
-            c.round(cx, y, w, h, 14.0, 0xF00A0B0E);
+            c.round(cx, y, w, h, 14.0, theme::alpha(theme::panel(), 0.96));
             c.outline(cx, y, w, h, 14.0, 1.0, theme::hairline_strong());
             avatars::draw(c, n.skin.as_deref(), cx + 12.0, y + 12.0, 38.0, 10.0);
             let (tx, tw) = (cx + 60.0, w - 72.0);

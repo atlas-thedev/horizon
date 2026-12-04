@@ -70,6 +70,18 @@ pub fn hex_text(color: u32) -> String {
 }
 
 impl Preference {
+    pub fn preview_colors(index: usize, preference: &Preference) -> [u32; 3] {
+        let mode = if preference.mode == "system" {
+            &preference.resolved_mode
+        } else {
+            &preference.mode
+        };
+        let resolved = if index == 0 && mode == "light" { 2 } else { index };
+        PRESETS[resolved.min(PRESETS.len() - 1)]
+            .2
+            .map(|color| 0xFF000000 | color)
+    }
+
     pub fn palette(&self) -> Palette {
         let mode = if self.mode == "system" {
             &self.resolved_mode
@@ -152,7 +164,11 @@ impl Sync {
                 _ => self.request = None,
             }
         }
-        theme::set_palette(cfg.game_theme.as_ref().map(Preference::palette));
+        theme::set_palette(Some(
+            cfg.game_theme
+                .as_ref()
+                .map_or_else(|| Preference::default().palette(), Preference::palette),
+        ));
         if account.is_none()
             || self.request.is_some()
             || self.retry_at.is_some_and(|at| Instant::now() < at)

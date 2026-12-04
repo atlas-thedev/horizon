@@ -310,6 +310,39 @@ impl Ui {
 
     // ── common widgets ───────────────────────────────────────────────────
 
+    pub fn panel(&self, c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32) {
+        c.shadow(x, y + 4.0, w, h, radius, 16.0, 0x60000000);
+        c.round(x, y, w, h, radius, theme::panel());
+        c.outline(x, y, w, h, radius, 1.0, theme::hairline_strong());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn nav_item(&mut self, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, h: f32, icon: u32, label: &str, selected: bool, compact: bool) -> bool {
+        let over = self.hover(c, x, y, w, h);
+        let click = self.clicked(c, id, x, y, w, h);
+        let highlight = self.anim_on(&format!("{id}#hover"), over, 16.0);
+        let bg = if selected { theme::panel_pressed() } else { 0 };
+        let fg = theme::mix(theme::text_secondary(), theme::text_strong(), if selected { 1.0 } else { highlight });
+        c.round(x, y, w, h, 9.0, theme::mix(bg, theme::panel_hover(), highlight));
+        if selected {
+            c.round(x + 2.0, y + h / 2.0 - 7.0, 2.0, 14.0, 1.0, theme::accent());
+        }
+        let cx = if compact { x + w / 2.0 } else { x + 16.0 };
+        if icon != 0 {
+            c.icon(icon, 16.0, cx, y + h / 2.0, fg);
+        }
+        if compact {
+            if over {
+                self.tip(label);
+            }
+        } else {
+            let visible = c.ellipsize(font::SEMIBOLD, 12.0, label, (w - 40.0).max(0.0));
+            let lh = c.line_height(font::SEMIBOLD, 12.0);
+            c.text(font::SEMIBOLD, 12.0, &visible, x + 33.0, y + (h - lh) / 2.0, fg);
+        }
+        click
+    }
+
     /// A launcher-style button; true when clicked.
     #[allow(clippy::too_many_arguments)]
     pub fn button(&mut self, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, h: f32, label: &str, icon: u32, style: u8) -> bool {
@@ -318,29 +351,24 @@ impl Ui {
         let hv = self.anim_on(&format!("{id}#h"), over, 14.0);
         let pressing = self.is_pressing(id);
         let pr = self.anim_on(&format!("{id}#p"), pressing, 20.0);
-        let r = (h / 2.0).min(10.0);
+        let r = (h / 2.0).min(if label.is_empty() { 9.0 } else { 16.0 });
         let (bg, border, fg) = match style {
             BTN_PRIMARY => {
-                if theme::customized() {
-                    let bg = theme::mix(theme::accent(), theme::surface(), (hv * 0.13 + pr * 0.11).min(1.0));
-                    (bg, 0, theme::on_color(bg))
-                } else {
-                    let bg = theme::mix(theme::mix(0xFFF4F4F5, 0xFFFFFFFF, hv), 0xFFD4D4D8, pr);
-                    (bg, 0, theme::SOLID_FG)
-                }
+                let bg = theme::mix(theme::accent(), theme::surface(), (hv * 0.10 + pr * 0.10).min(1.0));
+                (bg, 0, theme::on_color(bg))
             }
             BTN_GHOST => (
                 theme::alpha(theme::subtle_hover(), hv),
                 0,
                 theme::mix(theme::text_secondary(), theme::text_strong(), hv),
             ),
-            BTN_DANGER => (theme::mix(0x26EF4444, 0x40EF4444, hv), 0x4DEF4444, 0xFFFCA5A5),
+            BTN_DANGER => (
+                theme::mix(0x26EF4444, 0x40EF4444, hv),
+                0x4DEF4444,
+                theme::mix(theme::DANGER, theme::text_strong(), 0.31),
+            ),
             _ => {
-                let bg = if theme::customized() {
-                    theme::mix(theme::mix(theme::panel(), theme::panel_hover(), hv), theme::panel_pressed(), pr)
-                } else {
-                    theme::mix(theme::mix(0xB808090C, 0xD80E1014, hv), 0xE014171D, pr)
-                };
+                let bg = theme::mix(theme::mix(theme::surface(), theme::panel_hover(), hv), theme::panel_pressed(), pr);
                 (
                     bg,
                     theme::mix(theme::hairline(), theme::border_hover(), hv),
@@ -358,15 +386,17 @@ impl Ui {
             c.icon(icon, size + 3.0, x + w / 2.0, y + h / 2.0, fg);
             return click;
         }
-        let tw = c.text_width(font::SEMIBOLD, size, label);
-        let icon_w = if icon != 0 { size + 4.0 + if label.is_empty() { -4.0 } else { 6.0 } } else { 0.0 };
+        let fit_w = (w - if icon == 0 { 14.0 } else { size + 24.0 }).max(0.0);
+        let shown = c.ellipsize(font::SEMIBOLD, size, label, fit_w);
+        let tw = c.text_width(font::SEMIBOLD, size, &shown);
+        let icon_w = if icon != 0 { size + 4.0 + if shown.is_empty() { -4.0 } else { 6.0 } } else { 0.0 };
         let tx = x + (w - (tw + icon_w)) / 2.0;
         if icon != 0 {
             c.icon(icon, size + 3.0, tx + (size + 4.0) / 2.0, y + h / 2.0, fg);
         }
-        if !label.is_empty() {
+        if !shown.is_empty() {
             let lh = c.line_height(font::SEMIBOLD, size);
-            c.text(font::SEMIBOLD, size, label, tx + icon_w, y + (h - lh) / 2.0, fg);
+            c.text(font::SEMIBOLD, size, &shown, tx + icon_w, y + (h - lh) / 2.0, fg);
         }
         click
     }
@@ -388,11 +418,17 @@ impl Ui {
     /// A pill toggle switch; true when clicked.
     pub fn toggle(&mut self, c: &mut Canvas, id: &str, x: f32, y: f32, on: bool) -> bool {
         let (w, h) = (34.0, 20.0);
+        let over = self.hover(c, x, y, w, h);
         let click = self.clicked(c, id, x, y, w, h);
         let t = self.anim_on(&format!("{id}#t"), on, 14.0);
-        c.round(x, y, w, h, h / 2.0, theme::mix(0x33FFFFFF, 0xFFF4F4F5, t));
+        let hv = self.anim_on(&format!("{id}#hover"), over, 16.0);
+        let off_idle = theme::mix(theme::surface(), theme::text_strong(), 0.22);
+        let off_hover = theme::mix(theme::surface(), theme::text_strong(), 0.34);
+        c.round(x, y, w, h, h / 2.0, theme::mix(theme::mix(off_idle, off_hover, hv), theme::accent(), t));
+        c.outline(x, y, w, h, h / 2.0, 1.0, theme::hairline_strong());
         let k = h - 6.0;
-        c.circle(x + 3.0 + k / 2.0 + t * (w - 6.0 - k), y + h / 2.0, k / 2.0, theme::mix(0xFFD4D4D8, theme::solid_fg(), t));
+        let off_knob = if theme::on_color(theme::surface()) == 0xFF000000 { 0xFFFFFFFF } else { 0xFFD4D4D8 };
+        c.circle(x + 3.0 + k / 2.0 + t * (w - 6.0 - k), y + h / 2.0, k / 2.0, theme::mix(off_knob, theme::solid_fg(), t));
         click
     }
 
@@ -407,15 +443,17 @@ impl Ui {
     pub fn tooltips(&mut self, c: &mut Canvas) {
         let Some(tip) = self.pending_tooltip.take() else { return };
         let size = 11.5;
-        let w = c.text_width(font::MEDIUM, size, &tip) + 16.0;
+        let label = c.ellipsize(font::MEDIUM, size, &tip, (c.width() - 24.0).max(0.0));
+        let w = c.text_width(font::MEDIUM, size, &label) + 16.0;
         let h = 24.0;
-        let x = (self.mx + 12.0).min(c.width() - w - 4.0);
-        let y = (self.my + 16.0).min(c.height() - h - 4.0);
+        let x = (self.mx + 12.0).min(c.width() - w - 4.0).max(4.0);
+        let y = (self.my + 16.0).min(c.height() - h - 4.0).max(4.0);
+        let bg = theme::panel();
         c.shadow(x, y + 2.0, w, h, 6.0, 8.0, 0x66000000);
-        c.round(x, y, w, h, 6.0, 0xF0141418);
+        c.round(x, y, w, h, 6.0, bg);
         c.outline(x, y, w, h, 6.0, 1.0, theme::hairline_strong());
         let lh = c.line_height(font::MEDIUM, size);
-        c.text(font::MEDIUM, size, &tip, x + 8.0, y + (h - lh) / 2.0, theme::text());
+        c.text(font::MEDIUM, size, &label, x + 8.0, y + (h - lh) / 2.0, theme::on_color(bg));
     }
 
     /// A spinner of three pulsing dots.

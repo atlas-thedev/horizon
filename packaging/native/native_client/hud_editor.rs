@@ -5,12 +5,14 @@
 //! drag a corner or scroll over it to resize, right-click for settings.
 #![allow(dead_code)]
 
+use super::common;
 use super::menu::{self, Action, TAB_COSMETICS, TAB_MODS, TAB_MUSIC, TAB_SETTINGS, clamp01};
 use super::module::{GameView, Hud, MARGIN, SCALE};
 use super::modules::Modules;
+use super::relay;
 use super::setting::Setting;
 use super::textfield::TextField;
-use super::ui::Ui;
+use super::ui::{self, Ui};
 use super::widgets::{ROW, Widgets};
 use horizon_client::native_ui::{Canvas, Image, assets, font, icons, theme};
 use std::sync::Arc;
@@ -49,6 +51,8 @@ pub struct HudEditor {
     shown_at: f64,
     backdrop: Option<Arc<Image>>,
     logo: Option<Arc<Image>>,
+    art_emotes: Option<Arc<Image>>,
+    art_markers: Option<Arc<Image>>,
     drawer_open: bool,
     drawer_search: TextField,
     drawer_filter: usize,
@@ -99,6 +103,8 @@ impl HudEditor {
             shown_at: 0.0,
             backdrop: Image::decode(assets::HUD_BACKGROUND),
             logo: Image::decode(assets::LOGO),
+            art_emotes: Image::decode(assets::ICON_EMOTES),
+            art_markers: Image::decode(assets::ICON_MARKER_NORMAL),
             drawer_open: false,
             drawer_search,
             drawer_filter: 0,
@@ -200,7 +206,7 @@ impl HudEditor {
         let (hw, hh) = (280.0, 172.0);
         self.hub_rect = [(w_all - hw) / 2.0, (h_all - hh) / 2.0 - 18.0 + (1.0 - inn) * 14.0, hw, hh];
         let dt = ui.anim_on("hud:drawer", self.drawer_open, 14.0);
-        let dw = (w_all - 32.0).min(300.0f32.max(370.0f32.min(w_all * 0.36)));
+        let dw = (w_all - 28.0).min(270.0f32.max(332.0f32.min(w_all * 0.31)));
         if dt > 0.01 {
             let dh = h_all - 32.0;
             if self.drawer_moved {
@@ -465,7 +471,7 @@ impl HudEditor {
                     }
                     c.round(sx, sy, sw, 16.0, 8.0, 0xE60E0F13);
                     let sh = c.line_height(font::MEDIUM, 10.0);
-                    c.text(font::MEDIUM, 10.0, &size, sx + 6.0, sy + (16.0 - sh) / 2.0, theme::text_secondary());
+                    c.text(font::MEDIUM, 10.0, &size, sx + 6.0, sy + (16.0 - sh) / 2.0, 0xFFD4D4D8);
                 }
             }
         }
@@ -496,6 +502,14 @@ impl HudEditor {
         action
     }
 
+    fn art_for(&self, id: &str) -> Option<Arc<Image>> {
+        match id {
+            "emotes" => self.art_emotes.clone(),
+            "markers" => self.art_markers.clone(),
+            _ => None,
+        }
+    }
+
     // ── hub ──────────────────────────────────────────────────────────────
 
     /// The middle of the screen: the Native mark, the way into the settings and a row of shortcuts.
@@ -506,44 +520,43 @@ impl HudEditor {
             c.stamp(LOGO_KEY, &logo, w_all / 2.0 - 28.0, y0, 56.0, 56.0, true, theme::alpha(0xFFFFFFFF, a));
         }
         // The big button.
-        let (bw, bh) = (236.0, 42.0);
+        let (bw, bh) = (260.0, 42.0);
         let (bx, by) = (w_all / 2.0 - bw / 2.0, y0 + 70.0);
-        let over = ui.hover(c, bx, by, bw, bh);
-        let click = ui.clicked(c, "hud:hub:mods", bx, by, bw, bh);
-        let hv = ui.anim_on("hud:hub:mods#h", over, 16.0);
-        let pressing = ui.is_pressing("hud:hub:mods");
-        let pr = ui.anim_on("hud:hub:mods#p", pressing, 24.0);
-        c.round(
-            bx,
-            by,
-            bw,
-            bh,
-            bh / 2.0,
-            theme::alpha(theme::mix(theme::mix(0xFFF4F4F5, 0xFFFFFFFF, hv), 0xFFD4D4D8, pr), a),
-        );
-        let label = "NATIVE MODS";
-        let fs = 12.5;
-        let tw = c.text_width(font::SEMIBOLD, fs, label);
-        let tx = bx + (bw - tw - 24.0) / 2.0;
-        c.icon(theme::I_NAV_MODS, 15.0, tx + 7.0, by + bh / 2.0, theme::alpha(theme::solid_fg(), a));
-        let lh = c.line_height(font::SEMIBOLD, fs);
-        c.text(font::SEMIBOLD, fs, label, tx + 24.0, by + (bh - lh) / 2.0, theme::alpha(theme::solid_fg(), a));
-        if over {
-            ui.cursor_hand = true;
-        }
-        if click {
+        c.push_alpha(a);
+        let show_mods = ui.button(c, "hud:hub:mods", bx, by, bw, bh, "Native Mods", theme::I_NAV_MODS, ui::BTN_PRIMARY);
+        c.pop_alpha();
+        if show_mods {
             return Action::OpenMenu(TAB_MODS);
         }
         // Round shortcuts.
         let tile_icons = [theme::I_PLUS, theme::I_SETTINGS, theme::I_SHIRT, theme::I_MESSAGE, icons::MUSIC, theme::I_RESET];
-        let tips = ["HUD modules", "Settings", "Locker", "Relay chat", "Music", "Reset layout and fit to screen"];
-        let (d, gap) = (40.0, 8.0);
+        let tips = ["HUD modules", "Settings", "Wardrobe", "Relay chat", "Music", "Reset layout and fit to screen"];
+        let (d, gap) = (37.0, 8.0);
         let row_w = tile_icons.len() as f32 * d + (tile_icons.len() - 1) as f32 * gap;
-        let (rx, ry) = (w_all / 2.0 - row_w / 2.0, by + bh + 16.0);
+        let (rx, ry) = (w_all / 2.0 - row_w / 2.0, by + bh + 10.0);
+        let unread = relay::unread_total();
         for i in 0..tile_icons.len() {
             let cx = rx + i as f32 * (d + gap);
             let on = i == 0 && self.drawer_open;
-            let hit = self.round(ui, c, &format!("hud:hub:{i}"), cx, ry, d, tile_icons[i], tips[i], on, a);
+            let relay_tip;
+            let tip = if i == 3 && unread > 0 {
+                relay_tip = format!("{} ({unread} unread)", tips[i]);
+                relay_tip.as_str()
+            } else {
+                tips[i]
+            };
+            let hit = self.round(ui, c, &format!("hud:hub:{i}"), cx, ry, d, tile_icons[i], tip, on, a);
+            if i == 3 && unread > 0 {
+                // Pinned to the tile's top-right corner, riding its hover lift.
+                let n = if unread > 99 { "99+".to_owned() } else { unread.to_string() };
+                let badge_w = 18.0f32.max(c.text_width(font::BOLD, 10.5, &n) + 10.0);
+                let right = cx + d + 5.0;
+                let cy = ry - self.tile_lift + 2.0;
+                c.push_alpha(a);
+                c.round(right - badge_w - 2.0, cy - 11.0, badge_w + 4.0, 22.0, 11.0, 0xFF08090C);
+                common::badge(c, right, cy, unread);
+                c.pop_alpha();
+            }
             if hit {
                 match i {
                     0 => self.drawer_open = !self.drawer_open,
@@ -564,9 +577,9 @@ impl HudEditor {
             let b = "Press + to add some.";
             let ty = ry + d + 22.0;
             let tw = c.text_width(font::SEMIBOLD, 13.0, t);
-            c.text(font::SEMIBOLD, 13.0, t, w_all / 2.0 - tw / 2.0, ty, theme::alpha(theme::text_strong(), a));
+            c.text(font::SEMIBOLD, 13.0, t, w_all / 2.0 - tw / 2.0, ty, theme::alpha(0xFFFFFFFF, a));
             let bw = c.text_width(font::REGULAR, 11.5, b);
-            c.text(font::REGULAR, 11.5, b, w_all / 2.0 - bw / 2.0, ty + 20.0, theme::alpha(theme::text_secondary(), a));
+            c.text(font::REGULAR, 11.5, b, w_all / 2.0 - bw / 2.0, ty + 20.0, theme::alpha(0xFFD4D4D8, a));
         }
         Action::None
     }
@@ -579,25 +592,19 @@ impl HudEditor {
         let pressing = ui.is_pressing(id);
         let pr = ui.anim_on(&format!("{id}#p"), pressing, 24.0);
         let act = ui.anim_on(&format!("{id}#on"), on, 14.0);
-        // Lifts slightly on hover, sinks on press, turns solid while active.
-        let r = 11.0;
+        // No tile behind the icon: it lifts and brightens on hover, sinks on press, gets a dot while active.
         let lift = hv * 1.5 - pr;
         let ty = y - lift;
         self.tile_lift = lift;
-        // Flat tile: one solid fill and a hairline, no shadow or sheen.
-        let bg = theme::mix(theme::mix(0xF20C0D11, 0xFF17191F, hv), 0xFFF4F4F5, act);
-        c.round(x, ty, d, d, r, theme::alpha(theme::mix(bg, if act > 0.5 { 0xFFD4D4D8 } else { 0xFF08090C }, pr * 0.6), alpha));
-        c.outline(
-            x,
-            ty,
-            d,
-            d,
-            r,
-            1.0,
-            theme::alpha(theme::mix(theme::mix(theme::hairline_strong(), theme::border_hover(), hv), 0x00FFFFFF, act), alpha),
-        );
-        let fg = theme::mix(theme::mix(0xFFD4D4D8, theme::text_strong(), hv), theme::solid_fg(), act);
-        c.icon(icon, 16.0, x + d / 2.0, ty + d / 2.0, theme::alpha(fg, alpha));
+        if hv > 0.01 {
+            c.circle(x + d / 2.0, ty + d / 2.0, d / 2.0, theme::alpha(0x1FFFFFFF, hv * alpha));
+        }
+        let fg = theme::mix(0xFFE4E4E7, 0xFFFFFFFF, hv.max(act));
+        c.icon(icon, 17.0, x + d / 2.0 + 1.0, ty + d / 2.0 + 1.0, theme::alpha(0xB3000000, alpha));
+        c.icon(icon, 17.0, x + d / 2.0, ty + d / 2.0, theme::alpha(fg, alpha));
+        if act > 0.01 {
+            c.circle(x + d / 2.0, ty + d + 3.0, 2.0, theme::alpha(0xFFFFFFFF, act * alpha));
+        }
         if over {
             ui.cursor_hand = true;
             ui.tip(tip);
@@ -630,12 +637,13 @@ impl HudEditor {
             ui.cursor_hand = true;
         }
         c.push_alpha(t);
-        c.round(x, y, w, h, 14.0, 0xFA0B0C10);
-        c.outline(x, y, w, h, 14.0, 1.0, theme::hairline_strong());
+        ui.panel(c, x, y, w, h, 15.0);
+        c.round(x + 14.0, y + 14.0, 33.0, 33.0, 8.0, theme::alpha(theme::accent(), 0.14));
+        c.icon(theme::I_LAYOUT, 16.0, x + 30.5, y + 30.5, theme::text_strong());
         let huds: Vec<usize> = (0..mods.all.len()).filter(|i| mods.all[*i].state.hud.is_some()).collect();
         let on = huds.iter().filter(|i| mods.all[**i].state.enabled).count();
-        c.text(font::SEMIBOLD, 14.5, "HUD modules", x + 18.0, y + 16.0, theme::text_strong());
-        c.text(font::REGULAR, 11.0, &format!("{on} of {} on screen", huds.len()), x + 18.0, y + 36.0, theme::text_muted());
+        c.text(font::SEMIBOLD, 14.5, "HUD layout", x + 56.0, y + 13.0, theme::text_strong());
+        c.text(font::REGULAR, 11.0, &format!("{on} visible"), x + 56.0, y + 34.0, theme::text_muted());
         for gx in 0..2 {
             // A grip: the header drags the drawer.
             for gy in 0..3 {
@@ -643,7 +651,7 @@ impl HudEditor {
                     x + w - 18.0 - 26.0 - 18.0 + gx as f32 * 5.0,
                     y + 20.0 + gy as f32 * 5.0,
                     1.1,
-                    theme::alpha(0xFFFFFFFF, if over_head { 0.55 } else { 0.3 }),
+                    theme::alpha(theme::text_strong(), if over_head { 0.55 } else { 0.3 }),
                 );
             }
         }
@@ -653,9 +661,17 @@ impl HudEditor {
             return;
         }
         // Search and state filters stay fixed while the result list scrolls.
-        c.round(x + 14.0, y + 64.0, w - 28.0, 34.0, 8.0, 0xFF101217);
+        c.round(x + 14.0, y + 64.0, w - 28.0, 34.0, 8.0, theme::surface());
         let focused = self.drawer_search.focused(ui);
-        c.outline(x + 14.0, y + 64.0, w - 28.0, 34.0, 8.0, 1.0, if focused { theme::border_hover() } else { 0x00FFFFFF });
+        c.outline(
+            x + 14.0,
+            y + 64.0,
+            w - 28.0,
+            34.0,
+            8.0,
+            1.0,
+            if focused { theme::border_hover() } else { theme::hairline() },
+        );
         c.icon(theme::I_SEARCH, 14.0, x + 30.0, y + 81.0, theme::text_muted());
         if ui.pressed && ui.hover(c, x + 14.0, y + 64.0, w - 60.0, 34.0) {
             self.drawer_search.focus(ui);
@@ -667,7 +683,7 @@ impl HudEditor {
             self.drawer_search.focus(ui);
             ui.focus_claimed = true;
         }
-        let filters = ["All", "On", "Off"];
+        let filters = ["All", "Visible", "Hidden"];
         let fw = (w - 36.0) / 3.0;
         for (i, label) in filters.iter().enumerate() {
             let fx = x + 14.0 + i as f32 * (fw + 4.0);
@@ -676,7 +692,8 @@ impl HudEditor {
                 self.drawer_filter = i;
             }
             if selected {
-                c.round(fx, y + 108.0, fw, 28.0, 7.0, 0xFFE4E4E7);
+                c.round(fx, y + 108.0, fw, 28.0, 7.0, theme::alpha(theme::accent(), 0.19));
+                c.fill(fx + 8.0, y + 134.0, fw - 16.0, 2.0, theme::accent());
             }
             let tw = c.text_width(font::MEDIUM, 11.0, label);
             let lh = c.line_height(font::MEDIUM, 11.0);
@@ -686,7 +703,7 @@ impl HudEditor {
                 label,
                 fx + (fw - tw) / 2.0,
                 y + 108.0 + (28.0 - lh) / 2.0,
-                if selected { theme::solid_fg() } else { theme::text_secondary() },
+                if selected { theme::text_strong() } else { theme::text_secondary() },
             );
         }
         let q = self.drawer_search.value();
@@ -727,11 +744,20 @@ impl HudEditor {
                 let click = ui.clicked(c, &id, x + 12.0, ry, w - 76.0, row_h - 6.0);
                 let hv = ui.anim_on(&format!("{id}#h"), over, 16.0);
                 if hv > 0.01 {
-                    c.round(x + 12.0, ry, w - 24.0, row_h - 6.0, 10.0, theme::alpha(0xFFFFFFFF, 0.05 * hv));
+                    c.round(x + 12.0, ry, w - 24.0, row_h - 6.0, 9.0, theme::alpha(theme::text_strong(), 0.08 * hv));
                 }
                 let m = &mods.all[mi];
                 let enabled = m.state.enabled;
-                c.icon(m.state.icon, 18.0, x + 39.0, ry + 27.0, if enabled { theme::text_strong() } else { theme::text_muted() });
+                let art = self.art_for(m.state.id);
+                c.round(
+                    x + 20.0,
+                    ry + 10.0,
+                    36.0,
+                    34.0,
+                    8.0,
+                    if enabled { theme::alpha(theme::accent(), 0.16) } else { theme::subtle() },
+                );
+                menu::module_icon(c, art.as_ref(), &m.state, 17.0, x + 38.0, ry + 27.0, if enabled { theme::text_strong() } else { theme::text_muted() });
                 let name = c.ellipsize(font::SEMIBOLD, 12.0, m.state.name, w - 132.0);
                 c.text(font::SEMIBOLD, 12.0, &name, x + 66.0, ry + 8.0, theme::text_strong());
                 c.text(font::REGULAR, 10.0, if enabled { "On screen" } else { "Hidden" }, x + 66.0, ry + 29.0, theme::text_muted());
@@ -796,7 +822,8 @@ impl HudEditor {
         y += (1.0 - t) * 8.0;
         self.notice_rect = [x, y, w, h];
         c.push_alpha(t);
-        c.round(x, y, w, h, 12.0, 0xFA0B0C10);
+        c.shadow(x, y + 3.0, w, h, 12.0, 14.0, 0x66000000);
+        c.round(x, y, w, h, 12.0, theme::panel());
         c.outline(x, y, w, h, 12.0, 1.0, theme::hairline_strong());
         let text_w = w - if undo { 130.0 } else { 60.0 };
         let shown = c.ellipsize(font::MEDIUM, 12.0, &text, text_w);
@@ -854,13 +881,14 @@ impl HudEditor {
         let y = r[1].min(h_all - h - 8.0).max(8.0);
         self.pop = [x, y, w, h];
         c.shadow(x, y + 3.0, w, h, 12.0, 18.0, 0x88000000);
-        c.round(x, y, w, h, 12.0, 0xF808090C);
+        c.round(x, y, w, h, 12.0, theme::panel());
         c.outline(x, y, w, h, 12.0, 1.0, theme::hairline_strong());
-        let (id, name, icon, enabled) = {
+        let (id, name, enabled) = {
             let s = &mods.all[mi].state;
-            (s.id, s.name, s.icon, s.enabled)
+            (s.id, s.name, s.enabled)
         };
-        c.icon(icon, 14.0, x + pad + 8.0, y + pad + 10.0, theme::text_strong());
+        let art = self.art_for(id);
+        menu::module_icon(c, art.as_ref(), &mods.all[mi].state, 14.0, x + pad + 8.0, y + pad + 10.0, theme::text_strong());
         c.text(font::SEMIBOLD, 13.5, name, x + pad + 24.0, y + pad + 1.0, theme::text_strong());
         if ui.icon_button(c, "hud:pop:close", x + w - pad - 24.0, y + pad - 2.0, 24.0, theme::I_X, None) {
             self.popover = None;

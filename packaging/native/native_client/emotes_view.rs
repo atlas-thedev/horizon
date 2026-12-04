@@ -231,19 +231,11 @@ impl EmotesView {
         self.search_box(ui, c, cx, y, search_w, bar_h);
         let sort_x = cx + search_w + 8.0;
         let sort_lbl = if self.sort_desc { "Z-A" } else { "A-Z" };
-        let over_sort = ui.hover(c, sort_x, y, sort_w, bar_h);
-        let shv = ui.anim_on("emotes:sort#h", over_sort, 14.0);
-        c.round(sort_x, y, sort_w, bar_h, 8.0, theme::mix(0xFF14161E, 0xFF1C202C, shv));
-        c.outline(sort_x, y, sort_w, bar_h, 8.0, 1.0, theme::mix(theme::hairline(), theme::hairline_strong(), shv));
-        c.icon(theme::I_ARROWS_UP, 11.5, sort_x + 16.0, y + bar_h / 2.0, theme::text_secondary());
-        let slh = c.line_height(font::SEMIBOLD, 11.0);
-        c.text(font::SEMIBOLD, 11.0, sort_lbl, sort_x + 28.0, y + (bar_h - slh) / 2.0, theme::text_strong());
-        if over_sort {
-            ui.cursor_hand = true;
-            ui.tip("Toggle alphabetical sort");
-        }
-        if ui.clicked(c, "emotes:sort", sort_x, y, sort_w, bar_h) {
+        if ui.button(c, "emotes:sort", sort_x, y, sort_w, bar_h, sort_lbl, theme::I_ARROWS_UP, ui::BTN_GLASS) {
             self.sort_desc = !self.sort_desc;
+        }
+        if ui.hover(c, sort_x, y, sort_w, bar_h) {
+            ui.tip("Toggle alphabetical sort");
         }
 
         let needle = self.search.value().trim().to_lowercase();
@@ -317,7 +309,7 @@ impl EmotesView {
         self.scroll.end(ui, c, used);
         if let Some(err) = &save_error {
             let err = c.ellipsize(font::MEDIUM, 11.0, err, cw);
-            c.text(font::MEDIUM, 11.0, &err, cx, y + h - 14.0, 0xFFFCA5A5);
+            c.text(font::MEDIUM, 11.0, &err, cx, y + h - 14.0, theme::readable_text(theme::DANGER, theme::surface()));
         }
 
         self.drag(ui, c, &items, &pages, over_grid, &skin, slim);
@@ -373,10 +365,10 @@ impl EmotesView {
             self.pick_at = ui.now;
         }
 
-        // Main dark container for 2×4 wheel slots + bottom page footer
+        // Main container for 2×4 wheel slots + bottom page footer
         let box_y = y + top_h + 10.0;
         let box_h = h - top_h - 10.0;
-        c.round(x, box_y, w, box_h, 10.0, 0xFF101218);
+        c.round(x, box_y, w, box_h, 10.0, theme::surface());
         c.outline(x, box_y, w, box_h, 10.0, 1.0, theme::hairline());
 
         let footer_h = 34.0;
@@ -409,18 +401,27 @@ impl EmotesView {
             );
         }
 
-        // Bottom footer: ◀  Page N  ▶ (+ Add page if Plus)
+        // Bottom footer: ◀  Page N / M  ▶ (+ Add page if Plus)
         let fy = box_y + box_h - footer_h;
         c.fill(x + 1.0, fy, w - 2.0, 1.0, theme::hairline());
-        let page_lbl = format!("Page {}", self.page + 1);
+        let page_lbl = format!("Page {} / {}", self.page + 1, page_count.max(1));
         let plw = c.text_width(font::SEMIBOLD, 11.5, &page_lbl);
         let plh = c.line_height(font::SEMIBOLD, 11.5);
         c.text(font::SEMIBOLD, 11.5, &page_lbl, x + (w - plw) / 2.0, fy + (footer_h - plh) / 2.0, theme::text_strong());
 
         let can_prev = self.page > 0;
         let can_next = self.page + 1 < page_count;
+        let next_x = if is_plus && pages.len() < limit { x + w - 62.0 } else { x + w - 36.0 };
         let over_prev = can_prev && ui.hover(c, x + 8.0, fy + 3.0, 28.0, 28.0);
-        let over_next = can_next && ui.hover(c, x + w - 36.0, fy + 3.0, 28.0, 28.0);
+        let over_next = can_next && ui.hover(c, next_x, fy + 3.0, 28.0, 28.0);
+        if over_prev {
+            ui.cursor_hand = true;
+            ui.tip("Previous page");
+        }
+        if over_next {
+            ui.cursor_hand = true;
+            ui.tip("Next page");
+        }
         c.icon(
             theme::I_CHEVRON_LEFT,
             13.0,
@@ -432,7 +433,6 @@ impl EmotesView {
             self.page -= 1;
             self.pick = None;
         }
-        let next_x = if is_plus && pages.len() < limit { x + w - 62.0 } else { x + w - 36.0 };
         c.icon(
             theme::I_CHEVRON_RIGHT,
             13.0,
@@ -446,7 +446,7 @@ impl EmotesView {
         }
         if is_plus
             && pages.len() < limit
-            && ui.icon_button(c, "emotes:addpage", x + w - 32.0, fy + 4.0, 26.0, theme::I_PLUS, Some("Add wheel page"))
+            && ui.icon_button(c, "emotes:addpage", x + w - 32.0, fy + 4.0, 26.0, theme::I_PLUS, Some("Add emote page"))
             && !native_emotes::saving()
         {
             native_emotes::save_loadout(native_emotes::with_new_page(pages, limit));
@@ -493,7 +493,8 @@ impl EmotesView {
         }
         let hv = ui.anim_on(&format!("{id}#h"), over || target, 14.0);
         let on = ui.anim_on(&format!("{id}#on"), self.slot == i, 16.0);
-        c.round(x, y, s, s, 8.0, theme::mix(0xFF191C26, 0xFF232736, hv.max(on * 0.7)));
+        let fill = theme::mix(theme::mix(theme::surface(), theme::panel_hover(), hv), theme::panel_pressed(), on * 0.7);
+        c.round(x, y, s, s, 8.0, fill);
         c.outline(
             x,
             y,
@@ -501,7 +502,7 @@ impl EmotesView {
             s,
             8.0,
             if on > 0.5 || target { 1.5 } else { 1.0 },
-            theme::mix(theme::mix(theme::hairline(), theme::border_hover(), hv), 0xE6FFFFFF, on.max(if target { 1.0 } else { 0.0 })),
+            theme::mix(theme::mix(theme::hairline(), theme::border_hover(), hv), theme::accent(), on.max(if target { 1.0 } else { 0.0 })),
         );
         match &it {
             Some(e) if !(self.dragging && self.drag_from == Some(i)) => {
@@ -512,11 +513,11 @@ impl EmotesView {
             Some(_) => {}
             None => {}
         }
-        // Slot number 1..8 in top-left corner
+        // Slot number in top-left corner
         c.text(
             font::SEMIBOLD,
             10.0,
-            &(i + 1).to_string(),
+            &(self.page * 8 + i + 1).to_string(),
             x + 6.0,
             y + 5.0,
             if locked { theme::text_muted() } else { theme::text_secondary() },
@@ -525,8 +526,8 @@ impl EmotesView {
         if it.is_some() && !self.dragging {
             let (rx, ry, rs) = (x + s - 20.0, y + 4.0, 16.0);
             let over_rm = ui.hover(c, rx - 2.0, ry - 2.0, rs + 4.0, rs + 4.0);
-            c.circle(rx + rs / 2.0, ry + rs / 2.0, rs / 2.0, if over_rm { 0xFFDC2626 } else { 0xCC222633 });
-            c.icon(theme::I_TRASH, 9.0, rx + rs / 2.0, ry + rs / 2.0, 0xFFFFFFFF);
+            c.circle(rx + rs / 2.0, ry + rs / 2.0, rs / 2.0, if over_rm { 0xFFDC2626 } else { theme::panel_pressed() });
+            c.icon(theme::I_TRASH, 9.0, rx + rs / 2.0, ry + rs / 2.0, if over_rm { 0xFFFFFFFF } else { theme::text_secondary() });
             if over_rm {
                 ui.cursor_hand = true;
                 ui.tip(&format!("Remove from slot {}", i + 1));
@@ -579,11 +580,13 @@ impl EmotesView {
         let sel = self.pick.as_deref() == Some(it.id.as_str());
         let hv = ui.anim_on(&format!("{id}#h"), over, 14.0);
         let sl = ui.anim_on(&format!("{id}#s"), sel, 16.0);
-        let base_bg = if equipped { 0xFF142119 } else { 0xFF181A22 };
-        let hover_bg = if equipped { 0xFF1A2D21 } else { 0xFF212430 };
-        c.round(x, y, w, sq_h, 10.0, theme::mix(base_bg, hover_bg, hv.max(sl * 0.6)));
+        let mut bg = theme::mix(theme::surface(), theme::panel_hover(), hv.max(sl * 0.6));
+        if equipped {
+            bg = theme::mix(bg, 0xFF22C55E, 0.16 + 0.06 * hv);
+        }
+        c.round(x, y, w, sq_h, 10.0, bg);
         let border = if sel {
-            0xE6FFFFFF
+            theme::accent()
         } else if equipped {
             0xAA22C55E
         } else {
@@ -632,7 +635,7 @@ impl EmotesView {
         });
         if let Some(pose) = native_emotes::preview_pose(&it.hash, elapsed) {
             preview3d::fit_emote(&it.hash, slim);
-            preview3d::draw_wheel(c, skin, slim, pose, [x, y, w, h], native_emotes::preview_props(&it.hash, elapsed));
+            preview3d::draw_wheel(c, skin, slim, pose, [x, y, w, h]);
             return;
         }
         match poster_url(&it.raw, &net::api()).map(|u| net::image(&u, 512 * 1024)) {
@@ -656,8 +659,8 @@ impl EmotesView {
         let it = find(items, Some(&drag_id)).cloned();
         if self.dragging && let Some(e) = &it {
             let s = 64.0;
-            c.round(ui.mx - s / 2.0, ui.my - s / 2.0, s, s, 10.0, 0xE00E1014);
-            c.outline(ui.mx - s / 2.0, ui.my - s / 2.0, s, s, 10.0, 1.0, 0xE6FFFFFF);
+            c.round(ui.mx - s / 2.0, ui.my - s / 2.0, s, s, 10.0, theme::panel());
+            c.outline(ui.mx - s / 2.0, ui.my - s / 2.0, s, s, 10.0, 1.0, theme::accent());
             self.poster(ui, c, e, skin, slim, ui.mx - s / 2.0 + 6.0, ui.my - s / 2.0 + 4.0, s - 12.0, s - 10.0, false);
         }
         if ui.down {
@@ -693,8 +696,8 @@ impl EmotesView {
     fn search_box(&mut self, ui: &mut Ui, c: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
         let f = self.search.focused(ui);
         let fa = ui.anim_on("emotes:search#f", f, 14.0);
-        c.round(x, y, w, h, 8.0, theme::mix(0xFF14161E, 0xFF1A1E29, fa));
-        c.outline(x, y, w, h, 8.0, 1.0, theme::mix(theme::hairline(), theme::border_hover(), fa));
+        c.round(x, y, w, h, 8.0, theme::mix(theme::surface(), theme::panel_hover(), fa));
+        c.outline(x, y, w, h, 8.0, 1.0, theme::mix(theme::hairline_strong(), theme::border_hover(), fa));
         c.icon(theme::I_SEARCH, 13.0, x + 15.0, y + h / 2.0, theme::text_muted());
         let clear = !self.search.is_empty();
         if ui.pressed && ui.hover(c, x, y, w - if clear { 28.0 } else { 0.0 }, h) {

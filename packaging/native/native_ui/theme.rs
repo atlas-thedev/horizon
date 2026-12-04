@@ -3,10 +3,11 @@
 #![allow(dead_code)]
 
 pub const PAGE: u32 = 0xFF000000;
-pub const SURFACE: u32 = 0xFF050608;
-pub const PANEL: u32 = 0xFF08090C;
-pub const PANEL_HOVER: u32 = 0xFF0E1014;
-pub const PANEL_PRESSED: u32 = 0xFF14171D;
+pub const PAGE_TEXT: u32 = 0xFFFFFFFF;
+pub const SURFACE: u32 = 0xFF0A0A0A;
+pub const PANEL: u32 = 0xFF101010;
+pub const PANEL_HOVER: u32 = 0xFF202020;
+pub const PANEL_PRESSED: u32 = 0xFF292929;
 /// 8 %.
 pub const HAIRLINE: u32 = 0x14FFFFFF;
 /// 16 %.
@@ -18,9 +19,9 @@ pub const SUBTLE: u32 = 0x0FFFFFFF;
 pub const SUBTLE_HOVER: u32 = 0x1FFFFFFF;
 pub const TEXT: u32 = 0xFFD2D2D2;
 pub const TEXT_STRONG: u32 = 0xFFFFFFFF;
-pub const TEXT_SECONDARY: u32 = 0xFFA1A1AA;
-pub const TEXT_MUTED: u32 = 0xFF75717A;
-pub const ACCENT: u32 = 0xFFD9A6DA;
+pub const TEXT_SECONDARY: u32 = 0xFFB0B0B0;
+pub const TEXT_MUTED: u32 = 0xFF929292;
+pub const ACCENT: u32 = 0xFFE7E7E7;
 pub const ONLINE: u32 = 0xFF22C55E;
 pub const IDLE: u32 = 0xFFF59E0B;
 pub const DANGER: u32 = 0xFFEF4444;
@@ -98,6 +99,7 @@ macro_rules! theme_colors {
 
 theme_colors! {
     page: PAGE => |p: Palette| p.page,
+    page_text: PAGE_TEXT => |p: Palette| on_color(p.page),
     surface: SURFACE => |p: Palette| p.surface,
     panel: PANEL => |p: Palette| mix(p.surface, on_color(p.surface), 0.025),
     panel_hover: PANEL_HOVER => |p: Palette| mix(p.surface, on_color(p.surface), 0.075),

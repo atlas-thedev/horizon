@@ -146,8 +146,8 @@ impl Locker {
             self.draw_stage_card(ui, c, &l, who, x + left_w + gap, y, stage_w, h);
             act
         } else {
-            let left_w = (w * 0.44).clamp(330.0, 460.0);
-            let right_w = (w * 0.265).clamp(200.0, 270.0);
+            let left_w = (w * 0.45).clamp(292.0, 460.0);
+            let right_w = (w * 0.232).clamp(160.0, 270.0);
             let stage_w = (w - left_w - right_w - gap * 2.0).max(160.0);
             let act = self.draw_left_card(ui, c, &l, who, x, y, left_w, h, page_at, in_world);
             self.draw_stage_card(ui, c, &l, who, x + left_w + gap, y, stage_w, h);
@@ -160,37 +160,20 @@ impl Locker {
 
     #[allow(clippy::too_many_arguments)]
     fn draw_left_card(&mut self, ui: &mut Ui, c: &mut Canvas, l: &wardrobe::Locker, who: &str, x: f32, y: f32, w: f32, h: f32, page_at: f64, in_world: bool) -> LockerAct {
-        card_shell(c, x, y, w, h);
-
-        let hh = 46.0;
-        let title = if self.emotes_mode { "Your emotes" } else { "Your cosmetics" };
-        let tlh = c.line_height(font::SEMIBOLD, 14.0);
-        c.text(font::SEMIBOLD, 14.0, title, x + 14.0, y + (hh - tlh) / 2.0, theme::text_strong());
-
-        // Segmented toggle: Cosmetics | Emotes
-        let owned_count = wardrobe::owned_total(l);
-        let cos_lbl = if owned_count > 0 { format!("Cosmetics {owned_count}") } else { "Cosmetics".to_owned() };
-        let emo_lbl = "Emotes";
-        let cos_w = c.text_width(font::SEMIBOLD, 11.0, &cos_lbl) + 22.0;
-        let emo_w = c.text_width(font::SEMIBOLD, 11.0, emo_lbl) + 22.0;
-        let seg_w = cos_w + emo_w + 6.0;
-        let seg_h = 28.0;
-        let seg_x = x + w - 12.0 - seg_w;
-        let seg_y = y + (hh - seg_h) / 2.0;
-        c.round(seg_x, seg_y, seg_w, seg_h, 9.0, 0xCC050609);
-        c.outline(seg_x, seg_y, seg_w, seg_h, 9.0, 1.0, theme::hairline());
-
-        if seg_button(ui, c, "locker:seg:cos", seg_x + 3.0, seg_y + 3.0, cos_w, seg_h - 6.0, &cos_lbl, !self.emotes_mode) && self.emotes_mode {
+        let hh = 34.0;
+        let cos_w = (c.text_width(font::SEMIBOLD, 11.5, "Cosmetics") + 28.0).max(96.0);
+        let emo_w = (c.text_width(font::SEMIBOLD, 11.5, "Emotes") + 28.0).max(86.0);
+        if seg_button(ui, c, "locker:seg:cos", x, y + 3.0, cos_w, hh - 6.0, "Cosmetics", !self.emotes_mode) && self.emotes_mode {
             self.emotes_mode = false;
         }
-        if seg_button(ui, c, "locker:seg:emo", seg_x + 3.0 + cos_w, seg_y + 3.0, emo_w, seg_h - 6.0, emo_lbl, self.emotes_mode) && !self.emotes_mode {
+        if seg_button(ui, c, "locker:seg:emo", x + cos_w + 6.0, y + 3.0, emo_w, hh - 6.0, "Emotes", self.emotes_mode) && !self.emotes_mode {
             self.emotes_mode = true;
             self.emotes_need_open = true;
         }
 
-        c.fill(x + 1.0, y + hh, w - 2.0, 1.0, theme::hairline());
+        c.fill(x, y + hh + 2.0, w, 1.0, theme::hairline());
 
-        let (bx, by, bw, bh) = (x + 12.0, y + hh + 10.0, w - 24.0, h - hh - 20.0);
+        let (bx, by, bw, bh) = (x, y + hh + 10.0, w, h - hh - 10.0);
         if self.emotes_mode {
             let skin = self.resolve_preview_skin(l);
             return if matches!(self.emotes.draw(ui, c, who, skin, bx, by, bw, bh, in_world), EmotesAct::Close) {
@@ -222,8 +205,9 @@ impl Locker {
             return LockerAct::None;
         }
 
-        let rail_w = (bw * 0.29).clamp(106.0, 130.0);
-        self.draw_category_rail(ui, c, l, bx, by, rail_w, bh);
+        let compact = bw < 290.0;
+        let rail_w = if compact { 44.0 } else { (bw * 0.29).clamp(106.0, 130.0) };
+        self.draw_category_rail(ui, c, bx, by, rail_w, bh, compact);
         c.fill(bx + rail_w + 8.0, by, 1.0, bh, theme::hairline());
         let skin = self.resolve_preview_skin(l).or_else(|| preview3d::player_skin(who));
         self.draw_cosmetics_grid(ui, c, l, &skin, bx + rail_w + 16.0, by, bw - rail_w - 16.0, bh, page_at);
@@ -231,21 +215,15 @@ impl Locker {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_category_rail(&mut self, ui: &mut Ui, c: &mut Canvas, l: &wardrobe::Locker, x: f32, y: f32, w: f32, h: f32) {
+    fn draw_category_rail(&mut self, ui: &mut Ui, c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, compact: bool) {
         let mut ry = y;
         let gap = 5.0;
         let rh = ((h - gap * (SLOTS.len() - 1) as f32) / SLOTS.len() as f32).min(36.0);
-        let lh = c.line_height(font::SEMIBOLD, 11.5);
-        let clh = c.line_height(font::SEMIBOLD, 9.5);
         for i in 0..SLOTS.len() {
-            let count = wardrobe::owned_in(l, SLOTS[i]).len();
             let id = format!("locker:cat:{i}");
             let active = self.slot == i;
-            let over = ui.hover(c, x, ry, w, rh);
-            if over {
-                ui.cursor_hand = true;
-            }
-            if ui.clicked(c, &id, x, ry, w, rh) && self.slot != i {
+            let clicked = ui.nav_item(c, &id, x, ry, w, rh, SLOT_ICONS[i], SLOT_LABELS[i], active, compact);
+            if clicked && self.slot != i {
                 self.slot = i;
                 self.item_scroll.reset();
                 self.slot_at = ui.now;
@@ -254,41 +232,6 @@ impl Locker {
                 } else {
                     self.preview.face_front();
                 }
-            }
-            let on = ui.anim_on(&format!("{id}#on"), active, 16.0);
-            let hv = ui.anim_on(&format!("{id}#h"), over, 14.0);
-            let accent = SLOT_COLORS[i];
-            let bg = theme::mix(theme::alpha(theme::subtle_hover(), hv * 0.72), theme::alpha(accent, 0.16), on);
-            c.round(x, ry, w, rh, 10.0, bg);
-            let edge = theme::mix(theme::alpha(theme::hairline(), hv), theme::mix(theme::hairline_strong(), theme::alpha(accent, 0.55), 0.65), on);
-            if hv > 0.01 || on > 0.01 {
-                c.outline(x, ry, w, rh, 10.0, 1.0, edge);
-            }
-            if on > 0.02 {
-                c.round(x, ry + 7.0, 3.0, (rh - 14.0).max(8.0), 1.5, theme::alpha(accent, on));
-            }
-            // Crisp category icon badge (no dot)
-            let icon_s = (rh - 10.0).min(22.0);
-            let icon_x = x + 8.0;
-            let icon_y = ry + (rh - icon_s) / 2.0;
-            c.round(icon_x, icon_y, icon_s, icon_s, 6.5, theme::mix(theme::mix(0x14FFFFFF, 0x22FFFFFF, hv), theme::alpha(accent, 0.24), on));
-            let icon_fg = theme::mix(theme::mix(theme::text_muted(), theme::text_strong(), hv), accent, on);
-            c.icon(SLOT_ICONS[i], (icon_s * 0.58).min(12.5), icon_x + icon_s / 2.0, icon_y + icon_s / 2.0, icon_fg);
-
-            let fg = theme::mix(theme::mix(theme::text_secondary(), theme::text_strong(), hv), theme::text_strong(), on);
-            let cnt = count.to_string();
-            let badge_w = if count > 0 { (c.text_width(font::SEMIBOLD, 9.5, &cnt) + 10.0).max(18.0) } else { 0.0 };
-            let text_x = icon_x + icon_s + 8.0;
-            let lbl_max = (w - (text_x - x) - if count > 0 { badge_w + 10.0 } else { 8.0 }).max(20.0);
-            let lbl = c.ellipsize(font::SEMIBOLD, 11.5, SLOT_LABELS[i], lbl_max);
-            c.text(font::SEMIBOLD, 11.5, &lbl, text_x, ry + (rh - lh) / 2.0, fg);
-            if count > 0 {
-                let bh = 16.0;
-                let bx = x + w - 7.0 - badge_w;
-                let by = ry + (rh - bh) / 2.0;
-                c.round(bx, by, badge_w, bh, 8.0, theme::mix(theme::subtle(), accent, on));
-                let cw = c.text_width(font::SEMIBOLD, 9.5, &cnt);
-                c.text(font::SEMIBOLD, 9.5, &cnt, bx + (badge_w - cw) / 2.0, by + (bh - clh) / 2.0, theme::mix(theme::text_secondary(), 0xFFFFFFFF, on));
             }
             ry += rh + gap;
         }
@@ -309,7 +252,7 @@ impl Locker {
         if sided {
             let cur_side = l.sides.get(slot_key).copied().unwrap_or(2);
             let sx = x + w - side_w;
-            c.round(sx, y, side_w, top_h, 8.0, 0xCC050609);
+            c.round(sx, y, side_w, top_h, 8.0, theme::panel());
             c.outline(sx, y, side_w, top_h, 8.0, 1.0, theme::hairline());
             let half = (side_w - 6.0) / 2.0;
             if seg_button(ui, c, "locker:side:l", sx + 3.0, y + 3.0, half, top_h - 6.0, "Left", cur_side == 1) {
@@ -353,7 +296,7 @@ impl Locker {
 
         if let Some(err) = &l.error {
             let err = c.ellipsize(font::MEDIUM, 11.0, err, w);
-            c.text(font::MEDIUM, 11.0, &err, x, y + h - 14.0, 0xFFFCA5A5);
+            c.text(font::MEDIUM, 11.0, &err, x, y + h - 14.0, theme::readable_text(theme::DANGER, theme::surface()));
         }
     }
 
@@ -380,10 +323,10 @@ impl Locker {
         let is_worn = it.map_or(worn.is_none(), |item| wardrobe::is_worn(l, item));
         let hv = ui.anim_on(&format!("{id}#h"), over, 14.0);
         let eq = ui.anim_on(&format!("{id}#eq"), is_worn, 14.0);
-        let mut base = theme::mix(theme::panel_or(TILE_BG), theme::panel_or(TILE_HOVER), hv);
+        let mut base = theme::mix(theme::surface(), theme::panel_hover(), hv);
         let mut edge = theme::mix(theme::hairline(), theme::border_hover(), hv);
         if is_worn {
-            base = theme::mix(base, theme::mix(0xFF122619, 0xFF183422, hv), eq);
+            base = theme::mix(base, EQUIP_GREEN, eq * (0.16 + 0.06 * hv));
             edge = theme::mix(edge, theme::alpha(EQUIP_GREEN, 0.92), eq);
         }
         c.round(x, y, w, h, 10.0, base);
@@ -391,7 +334,7 @@ impl Locker {
 
         let meta = 28.0;
         let (ix, iy, iw, ih) = (x + 6.0, y + 6.0, w - 12.0, h - meta - 8.0);
-        c.round(ix, iy, iw, ih, 7.0, 0x40000000);
+        c.round(ix, iy, iw, ih, 7.0, theme::subtle());
 
         match it {
             None => c.icon(theme::I_BAN, 22.0, ix + iw / 2.0, iy + ih / 2.0, theme::mix(theme::text_muted(), theme::text_secondary(), hv)),
@@ -444,22 +387,20 @@ impl Locker {
 
     #[allow(clippy::too_many_arguments)]
     fn draw_stage_card(&mut self, ui: &mut Ui, c: &mut Canvas, l: &wardrobe::Locker, who: &str, x: f32, y: f32, w: f32, h: f32) {
-        c.round(x, y, w, h, 14.0, 0xCC06070B);
-        c.gradient_v(x + 1.0, y + 1.0, w - 2.0, h * 0.55, 0x168B5CF6, 0x00000000);
+        c.round(x, y, w, h, 14.0, theme::surface());
+        c.gradient_v(x + 1.0, y + 1.0, w - 2.0, h * 0.55, theme::alpha(theme::accent(), 0.13), 0x00000000);
         c.outline(x, y, w, h, 14.0, 1.0, theme::hairline());
 
-        // Floating top bar: ONLY avatar and name (matching Launcher Locker!)
-        let head_h = 44.0;
+        // Floating top bar: avatar and name (matching LockerView.java)
+        let head_h = 32.0;
         let (hx, hy, hw) = (x + 12.0, y + 10.0, w - 24.0);
-        c.round(hx, hy, hw, head_h, 11.0, 0xB00C0E15);
-        c.outline(hx, hy, hw, head_h, 11.0, 1.0, theme::hairline());
         let display = if who.is_empty() { "Player" } else { who };
-        let av = 28.0;
-        let (ax, ay) = (hx + 9.0, hy + (head_h - av) / 2.0);
+        let av = 25.0;
+        let (ax, ay) = (hx + 2.0, hy + (head_h - av) / 2.0);
         avatar(c, display, ax, ay, av, 6.0);
-        let fit_name = c.ellipsize(font::SEMIBOLD, 13.5, display, (hw - av - 26.0).max(20.0));
+        let fit_name = c.ellipsize(font::SEMIBOLD, 13.5, display, (hw - av - 16.0).max(20.0));
         let nlh = c.line_height(font::SEMIBOLD, 13.5);
-        c.text(font::SEMIBOLD, 13.5, &fit_name, ax + av + 10.0, hy + (head_h - nlh) / 2.0, theme::text_strong());
+        c.text(font::SEMIBOLD, 13.5, &fit_name, ax + av + 9.0, hy + (head_h - nlh) / 2.0, theme::text_strong());
 
         let mut top_y = hy + head_h + 8.0;
 
@@ -490,7 +431,7 @@ impl Locker {
         let (btn_s, btn_gap) = (28.0, 6.0);
         let bar_w = btn_s * 4.0 + btn_gap * 3.0 + 12.0;
         let bar_x = x + (w - bar_w) / 2.0;
-        c.round(bar_x, ctrl_y, bar_w, ctrl_h, 10.0, 0xCC0D1017);
+        c.round(bar_x, ctrl_y, bar_w, ctrl_h, 10.0, theme::panel());
         c.outline(bar_x, ctrl_y, bar_w, ctrl_h, 10.0, 1.0, theme::hairline());
         let mut bx = bar_x + 6.0;
         let by = ctrl_y + (ctrl_h - btn_s) / 2.0;
@@ -614,12 +555,12 @@ impl Locker {
         let on = ui.anim_on(&format!("{id}#on"), active, 14.0);
 
         if on > 0.02 {
-            c.round(x, y, w, h, 12.0, theme::mix(theme::panel_or(TILE_BG), SKIN_PURPLE_BOT, on));
+            c.round(x, y, w, h, 12.0, theme::mix(theme::surface(), SKIN_PURPLE_BOT, on));
             c.push_clip(x, y, w, h);
             c.gradient_v(x, y, w, h, theme::alpha(SKIN_PURPLE_TOP, on), theme::alpha(SKIN_PURPLE_BOT, on));
             c.pop_clip();
         } else {
-            c.round(x, y, w, h, 12.0, theme::mix(theme::panel_or(TILE_BG), theme::panel_or(TILE_HOVER), hv));
+            c.round(x, y, w, h, 12.0, theme::mix(theme::surface(), theme::panel_hover(), hv));
         }
         c.outline(
             x,
@@ -653,7 +594,7 @@ impl Locker {
             let lh = 22.0;
             c.push_alpha(hv);
             c.push_clip(x + 1.0, y + h - lh, w - 2.0, lh);
-            c.round(x + 1.0, y + h - lh - 6.0, w - 2.0, lh + 6.0, 11.0, 0xCC06070B);
+            c.round(x + 1.0, y + h - lh - 6.0, w - 2.0, lh + 6.0, 11.0, theme::alpha(theme::panel(), 0.92));
             c.pop_clip();
             let name = c.ellipsize(font::SEMIBOLD, 10.5, &skin.name, w - 12.0);
             let nw = c.text_width(font::SEMIBOLD, 10.5, &name);
@@ -662,14 +603,14 @@ impl Locker {
             c.pop_alpha();
         }
         if l.skin_busy.as_deref() == Some(skin.id.as_str()) {
-            c.round(x, y, w, h, 12.0, 0x77000000);
-            ui.dots(c, x + w / 2.0, y + h / 2.0, theme::text_strong());
+            c.round(x, y, w, h, 12.0, theme::alpha(theme::page(), 0.6));
+            ui.dots(c, x + w / 2.0, y + h / 2.0, theme::page_text());
         }
     }
 }
 
 fn card_shell(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
-    c.round(x, y, w, h, 14.0, theme::surface_or(SURFACE_CARD));
+    c.round(x, y, w, h, 14.0, theme::surface());
     c.outline(x, y, w, h, 14.0, 1.0, theme::hairline());
 }
 
@@ -680,7 +621,7 @@ fn seg_button(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, h: 
     let hv = ui.anim_on(&format!("{id}#h"), over, 14.0);
     let sl = ui.anim_on(&format!("{id}#on"), on, 16.0);
     if sl > 0.01 || hv > 0.01 {
-        c.round(x, y, w, h, 7.0, theme::mix(theme::alpha(theme::subtle_hover(), hv * 0.7), 0xFFF4F4F5, sl));
+        c.round(x, y, w, h, 7.0, theme::mix(theme::alpha(theme::subtle_hover(), hv * 0.7), theme::accent(), sl));
     }
     let fg = theme::mix(theme::mix(theme::text_secondary(), theme::text_strong(), hv), theme::solid_fg(), sl);
     let tw = c.text_width(font::SEMIBOLD, 11.0, label);
@@ -693,8 +634,8 @@ fn seg_button(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, h: 
 fn search_box(ui: &mut Ui, c: &mut Canvas, field: &mut TextField, id: &str, x: f32, y: f32, w: f32, h: f32, placeholder: &str) {
     let f = field.focused(ui);
     let fa = ui.anim_on(&format!("{id}#f"), f, 14.0);
-    c.round(x, y, w, h, h / 2.0, theme::mix(0xB808090C, 0xE00E1014, fa));
-    c.outline(x, y, w, h, h / 2.0, 1.0, theme::mix(theme::hairline(), theme::border_hover(), fa));
+    c.round(x, y, w, h, h / 2.0, theme::mix(theme::surface(), theme::panel_hover(), fa));
+    c.outline(x, y, w, h, h / 2.0, 1.0, theme::mix(theme::hairline_strong(), theme::border_hover(), fa));
     c.icon(theme::I_SEARCH, 12.0, x + 14.0, y + h / 2.0, theme::text_muted());
     let clear = !field.is_empty();
     if ui.pressed && ui.hover(c, x, y, w - if clear { 26.0 } else { 0.0 }, h) {
@@ -711,7 +652,7 @@ fn search_box(ui: &mut Ui, c: &mut Canvas, field: &mut TextField, id: &str, x: f
 
 #[allow(clippy::too_many_arguments)]
 fn draw_dye_bar(ui: &mut Ui, c: &mut Canvas, l: &wardrobe::Locker, it: &Item, x: f32, y: f32, w: f32, h: f32) {
-    c.round(x, y, w, h, 9.0, 0xB80D1017);
+    c.round(x, y, w, h, 9.0, theme::panel());
     c.outline(x, y, w, h, 9.0, 1.0, theme::hairline());
     c.icon(theme::I_PALETTE, 12.0, x + 14.0, y + h / 2.0, theme::text_muted());
     let current = l.dyes.get(&it.id).map(String::as_str);
@@ -731,7 +672,7 @@ fn draw_dye_bar(ui: &mut Ui, c: &mut Canvas, l: &wardrobe::Locker, it: &Item, x:
         }
         c.circle(sx + sw / 2.0, sy + sw / 2.0, sw / 2.0 - 1.0, col);
         if active || over {
-            c.outline(sx, sy, sw, sw, sw / 2.0, if active { 1.8 } else { 1.0 }, if active { 0xFFFFFFFF } else { theme::border_hover() });
+            c.outline(sx, sy, sw, sw, sw / 2.0, if active { 1.8 } else { 1.0 }, if active { theme::text_strong() } else { theme::border_hover() });
         }
         sx += sw + 5.0;
     }

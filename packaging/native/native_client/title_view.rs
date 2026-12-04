@@ -131,10 +131,9 @@ fn clamp01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
 }
 
-/// A launcher button on a dark backing, so its label reads over any artwork.
+/// A launcher button with themed surface so its label reads over any artwork.
 #[allow(clippy::too_many_arguments)]
 fn button(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, h: f32, label: &str, icon: u32) -> bool {
-    c.round(x, y, w, h, 10.0f32.min(h / 2.0), 0x8C000000);
     ui.button(c, id, x, y, w, h, label, icon, ui::BTN_GLASS)
 }
 
@@ -1213,8 +1212,8 @@ impl TitleView {
         let busy = claim_busy.as_deref() == Some(q.id.as_str());
         let (h, left, inner) = (copy.height, x + 14.0, w - 28.0);
         c.shadow(x, y + 8.0, w, h, 16.0, 28.0, 0x80000000);
-        c.round(x, y, w, h, 16.0, 0xE608090C);
-        c.outline(x, y, w, h, 16.0, 1.0, theme::HAIRLINE);
+        c.round(x, y, w, h, 16.0, theme::alpha(theme::panel(), 0.94));
+        c.outline(x, y, w, h, 16.0, 1.0, theme::hairline());
         let mut tag = quest_label("tag");
         if quests.len() > 1 {
             tag.push_str(&format!("   {} / {}", self.quest_index + 1, quests.len()));
@@ -1225,21 +1224,21 @@ impl TitleView {
                 self.quest_index = (self.quest_index + 1) % quests.len();
             }
         }
-        c.text(font::SEMIBOLD, 11.0, &tag, left, y + 12.0, theme::TEXT_SECONDARY);
+        c.text(font::SEMIBOLD, 11.0, &tag, left, y + 12.0, theme::text_secondary());
         let mut cy = y + 32.0;
         for line in &copy.title {
-            c.text(font::SEMIBOLD, 17.0, line, left, cy, theme::TEXT_STRONG);
+            c.text(font::SEMIBOLD, 17.0, line, left, cy, theme::text_strong());
             cy += 22.0;
         }
         cy += 4.0;
         for line in &copy.body {
-            c.text(font::REGULAR, 13.0, line, left, cy, theme::TEXT);
+            c.text(font::REGULAR, 13.0, line, left, cy, theme::text());
             cy += 18.0;
         }
         if !copy.server.is_empty() {
-            c.icon(theme::I_SERVER, 13.0, left + 7.0, cy + 11.0, theme::TEXT_SECONDARY);
+            c.icon(theme::I_SERVER, 13.0, left + 7.0, cy + 11.0, theme::text_secondary());
             let host = c.ellipsize(font::MEDIUM, 12.0, &copy.server, inner - 21.0);
-            c.text(font::MEDIUM, 12.0, &host, left + 21.0, cy + 3.0, theme::TEXT_SECONDARY);
+            c.text(font::MEDIUM, 12.0, &host, left + 21.0, cy + 3.0, theme::text_secondary());
             cy += 20.0;
         }
         if ui.hover(c, left, y + 12.0, inner, cy - y - 12.0) {
@@ -1275,17 +1274,17 @@ impl TitleView {
             let name_w = inner - 36.0 - if browse { 50.0 } else { 0.0 };
             let visible = c.ellipsize(font::SEMIBOLD, 13.0, &name, name_w);
             let lh = c.line_height(font::SEMIBOLD, 13.0);
-            c.text(font::SEMIBOLD, 13.0, &visible, left + 36.0, cy + (28.0 - lh) / 2.0, theme::TEXT_STRONG);
+            c.text(font::SEMIBOLD, 13.0, &visible, left + 36.0, cy + (28.0 - lh) / 2.0, theme::text_strong());
             if ui.hover(c, left, cy, name_w + 36.0, 28.0) {
                 if browse { name.push_str(&format!(" ({}/{})", picked.1 + 1, count)); }
                 ui.tip(&name);
             }
         }
         let ay = y + h - 42.0;
-        c.fill(left, ay - 10.0, inner, 1.0, theme::HAIRLINE_STRONG);
+        c.fill(left, ay - 10.0, inner, 1.0, theme::hairline_strong());
         if let Some(msg) = message {
             let visible = c.ellipsize(font::MEDIUM, 12.0, &msg, inner);
-            c.text(font::MEDIUM, 12.0, &visible, left, ay + 6.0, theme::TEXT);
+            c.text(font::MEDIUM, 12.0, &visible, left, ay + 6.0, theme::text());
             if ui.hover(c, left, ay, inner, 30.0) { ui.tip(&msg); }
             return None;
         }
@@ -1294,10 +1293,10 @@ impl TitleView {
             let bar_w = inner - if server.is_some() { 70.0 } else { 0.0 };
             let progress = format!("{} / {} {}", q.minutes.floor() as i64, q.goal_minutes, quest_label("minutes"));
             let progress_size = 13.0f32.min(13.0 * bar_w / c.text_width(font::SEMIBOLD, 13.0, &progress));
-            c.text(font::SEMIBOLD, progress_size, &progress, left, ay, theme::TEXT_STRONG);
-            c.round(left, ay + 23.0, bar_w, 3.0, 1.5, 0x38FFFFFF);
+            c.text(font::SEMIBOLD, progress_size, &progress, left, ay, theme::text_strong());
+            c.round(left, ay + 23.0, bar_w, 3.0, 1.5, theme::subtle_hover());
             let fill = if q.goal_minutes > 0 { bar_w * (q.minutes / q.goal_minutes as f64).min(1.0) as f32 } else { 0.0 };
-            if fill > 0.0 { c.round(left, ay + 23.0, fill, 3.0, (fill / 2.0).min(1.5), theme::WHITE); }
+            if fill > 0.0 { c.round(left, ay + 23.0, fill, 3.0, (fill / 2.0).min(1.5), theme::accent()); }
             if let Some(host) = server
                 && quest_action(ui, c, "title:quest:join", x + w - 72.0, ay, 58.0, &quest_label("join"), false)
             {
@@ -1307,9 +1306,9 @@ impl TitleView {
         }
         if !d.signed_in || claimed {
             let (icon, label) = if claimed { (theme::I_CHECK, "claimed") } else { (theme::I_USER, "sign_in") };
-            c.icon(icon, 14.0, left + 7.0, ay + 15.0, theme::TEXT_SECONDARY);
+            c.icon(icon, 14.0, left + 7.0, ay + 15.0, theme::text_secondary());
             let lh = c.line_height(font::MEDIUM, 13.0);
-            c.text(font::MEDIUM, 13.0, &quest_label(label), left + 22.0, ay + (30.0 - lh) / 2.0, theme::TEXT);
+            c.text(font::MEDIUM, 13.0, &quest_label(label), left + 22.0, ay + (30.0 - lh) / 2.0, theme::text());
             return None;
         }
         let (code, _, link_busy) = super::home::link_state();
@@ -1359,12 +1358,12 @@ fn quest_action(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, l
     let over = !busy && ui.hover(c, x, y, w, 30.0);
     if over { ui.cursor_hand = true; }
     let hv = ui.anim_on(&format!("{id}#h"), over, 14.0);
-    c.round(x, y, w, 30.0, 15.0, theme::mix(theme::WHITE, 0xFFE8E9EF, hv));
+    c.round(x, y, w, 30.0, 15.0, theme::mix(theme::accent(), theme::surface(), 0.12 * hv));
     if busy {
-        ui.dots(c, x + w / 2.0, y + 15.0, theme::SOLID_FG);
+        ui.dots(c, x + w / 2.0, y + 15.0, theme::solid_fg());
     } else {
         let (tw, lh) = (c.text_width(font::SEMIBOLD, 13.0, label), c.line_height(font::SEMIBOLD, 13.0));
-        c.text(font::SEMIBOLD, 13.0, label, x + (w - tw) / 2.0, y + (30.0 - lh) / 2.0, theme::SOLID_FG);
+        c.text(font::SEMIBOLD, 13.0, label, x + (w - tw) / 2.0, y + (30.0 - lh) / 2.0, theme::solid_fg());
     }
     !busy && ui.clicked(c, id, x, y, w, 30.0)
 }

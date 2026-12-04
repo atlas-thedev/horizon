@@ -138,11 +138,12 @@ impl Widgets {
         let hv = ui.anim_on(&format!("{id}#h"), over || drag, 14.0);
         let ty = y + h / 2.0 - 2.0;
         c.round(x, ty, w, 4.0, 2.0, theme::subtle_hover());
-        c.round(x, ty, (w * shown).max(4.0), 4.0, 2.0, 0xFFF4F4F5);
+        c.round(x, ty, (w * shown).max(4.0), 4.0, 2.0, theme::accent());
         let kr = 7.0 + hv * 1.5;
         let kx = x + w * shown;
-        c.circle(kx, y + h / 2.0, kr + 3.0, theme::alpha(0xFFFFFFFF, 0.08 * hv));
-        c.circle(kx, y + h / 2.0, kr, 0xFFFFFFFF);
+        c.circle(kx, y + h / 2.0, kr + 3.0, theme::alpha(theme::accent(), 0.14 * hv));
+        c.circle(kx, y + h / 2.0, kr, theme::accent());
+        c.outline(kx - kr, y + h / 2.0 - kr, kr * 2.0, kr * 2.0, kr, 1.0, theme::hairline_strong());
         if over || drag {
             ui.cursor_hand = true;
         }
@@ -175,7 +176,7 @@ impl Widgets {
         let t = sel - lo as f32;
         let px = sx[lo] + (sx[hi] - sx[lo]) * t;
         let pw = seg[lo] + (seg[hi] - seg[lo]) * t;
-        c.round(px, y + 2.0, pw, h - 4.0, (h - 4.0) / 2.0, 0xFFF4F4F5);
+        c.round(px, y + 2.0, pw, h - 4.0, (h - 4.0) / 2.0, theme::accent());
         let mut out = value;
         for i in 0..n {
             let over = ui.hover(c, sx[i], y, seg[i], h);
@@ -211,10 +212,10 @@ impl Widgets {
             }
             let hv = ui.anim_on(&format!("{id}:{i}#h"), over || sel, 16.0);
             if hv > 0.01 {
-                c.circle(sx + 9.0, y + 9.0, 9.0 + 2.0 * hv, theme::alpha(0xFFFFFFFF, if sel { 0.9 } else { 0.25 * hv }));
-                c.circle(sx + 9.0, y + 9.0, 9.0 + 0.5 * hv, 0xFF08090C);
+                c.circle(sx + 9.0, y + 9.0, 9.0 + 2.0 * hv, theme::alpha(theme::text_strong(), if sel { 0.9 } else { 0.25 * hv }));
+                c.circle(sx + 9.0, y + 9.0, 9.0 + 0.5 * hv, theme::surface());
             }
-            c.circle(sx + 9.0, y + 9.0, 7.6, 0x33FFFFFF);
+            c.circle(sx + 9.0, y + 9.0, 7.6, theme::hairline_strong());
             c.circle(sx + 9.0, y + 9.0, 7.0, *sw);
         }
         changed
@@ -246,7 +247,8 @@ impl Widgets {
         }
         let hv = ui.anim_on(&format!("{id}#h"), over, 14.0);
         let lv = ui.anim_on(&format!("{id}#l"), wait, 12.0);
-        c.round(x, y, w, h, 8.0, theme::mix(theme::mix(0xB808090C, 0xD80E1014, hv), 0x26D9A6DA, lv));
+        let fill = theme::mix(theme::mix(theme::surface(), theme::panel_hover(), hv), theme::accent(), 0.12 * lv);
+        c.round(x, y, w, h, 8.0, fill);
         c.outline(
             x,
             y,
@@ -263,11 +265,7 @@ impl Widgets {
         let fs = 11.5;
         let t = if wait { "Press a key\u{2026}".to_owned() } else { keys::name(out) };
         let t = c.ellipsize(font::SEMIBOLD, fs, &t, w - 12.0);
-        let fg = if wait {
-            theme::alpha(theme::accent(), 0.6 + 0.4 * (0.5 + 0.5 * (ui.now / 220.0).sin()) as f32)
-        } else {
-            theme::text_strong()
-        };
+        let fg = theme::on_color(fill);
         let tw = c.text_width(font::SEMIBOLD, fs, &t);
         let lh = c.line_height(font::SEMIBOLD, fs);
         c.text(font::SEMIBOLD, fs, &t, x + (w - tw) / 2.0, y + (h - lh) / 2.0, fg);
@@ -395,13 +393,13 @@ impl Widgets {
             }
             let sel = Some(k) == cur;
             let ov = ui.hover(c, tx, by, t, t);
-            c.round(tx, by, t, t, 7.0, if sel { 0x33B46CFF } else if ov { 0x1FFFFFFF } else { 0x12FFFFFF });
-            c.outline(tx, by, t, t, 7.0, 1.0, if sel { 0xFFB46CFF } else { theme::hairline() });
+            c.round(tx, by, t, t, 7.0, if sel { theme::alpha(theme::accent(), 0.22) } else if ov { theme::subtle_hover() } else { theme::subtle() });
+            c.outline(tx, by, t, t, 7.0, 1.0, if sel { theme::accent() } else { theme::hairline() });
             let pc = (t - 8.0) / n as f32;
             for j in 0..n {
                 for i in 0..n {
                     if g[j * n + i] {
-                        c.fill(tx + 4.0 + i as f32 * pc, by + 4.0 + j as f32 * pc, pc, pc, 0xFFF4F4F5);
+                        c.fill(tx + 4.0 + i as f32 * pc, by + 4.0 + j as f32 * pc, pc, pc, theme::text_strong());
                     }
                 }
             }
@@ -438,8 +436,8 @@ impl Widgets {
         let current = if value.is_empty() { empty_label.to_owned() } else { value.clone() };
         let missing = !value.is_empty() && !list.contains(&value);
         let over = ui.hover(c, bx, by, bw, bh);
-        c.round(bx, by, bw, bh, 8.0, if over || open { 0x24FFFFFF } else { 0x14FFFFFF });
-        c.outline(bx, by, bw, bh, 8.0, 1.0, if open { 0x40FFFFFF } else { theme::hairline() });
+        c.round(bx, by, bw, bh, 8.0, if over || open { theme::panel_hover() } else { theme::surface() });
+        c.outline(bx, by, bw, bh, 8.0, 1.0, if open { theme::border_hover() } else { theme::hairline() });
         let shown = if missing { format!("{current} (unplugged)") } else { current };
         let shown = c.ellipsize(font::SEMIBOLD, 11.5, &shown, bw - 34.0);
         let lh = c.line_height(font::SEMIBOLD, 11.5);
@@ -456,7 +454,7 @@ impl Widgets {
                 let sel = value == name;
                 let hover = ui.hover(c, x, ly, w, 28.0);
                 if hover || sel {
-                    c.round(x, ly, w, 28.0, 7.0, if sel { 0x1F22C55E } else { 0x14FFFFFF });
+                    c.round(x, ly, w, 28.0, 7.0, if sel { 0x1F22C55E } else { theme::subtle_hover() });
                 }
                 if sel {
                     c.icon(theme::I_CHECK, 12.0, x + 14.0, ly + 14.0, theme::ONLINE);

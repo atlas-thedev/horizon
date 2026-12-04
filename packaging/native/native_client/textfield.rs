@@ -159,11 +159,7 @@ impl TextField {
 
         let fw = ui.anim_on(&format!("{}#f", self.id), focused, 14.0);
         if !self.bare {
-            let bg = if theme::customized() {
-                theme::mix(theme::panel(), theme::panel_hover(), fw)
-            } else {
-                theme::mix(0xCC0B0C10, 0xF00E1014, fw)
-            };
+            let bg = theme::mix(theme::surface(), theme::panel_hover(), fw);
             c.round(x, y, w, h, 10.0, bg);
             c.outline(
                 x,
@@ -194,7 +190,7 @@ impl TextField {
             let (a, b) = (self.caret.min(self.anchor), self.caret.max(self.anchor));
             let sx0 = c.text_width(font::REGULAR, size, &self.slice(a)) - self.scroll_x;
             let sx1 = c.text_width(font::REGULAR, size, &self.slice(b)) - self.scroll_x;
-            c.fill(x + pad + sx0, ty + 1.0, sx1 - sx0, lh - 2.0, 0x66A1A1AA);
+            c.fill(x + pad + sx0, ty + 1.0, sx1 - sx0, lh - 2.0, theme::alpha(theme::accent(), 0.28));
         }
         if s.is_empty() && !placeholder.is_empty() {
             let p = c.ellipsize(font::REGULAR, size, placeholder, inner_w);

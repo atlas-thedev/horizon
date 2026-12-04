@@ -269,13 +269,13 @@ impl Screenshots {
         let id = format!("shots:card:{index}");
         let over = ui.hover(c, x, y, w, h);
         let hv = ui.anim_on(&format!("{id}#h"), over, 14.0);
-        c.round(x, y, w, h, 12.0, theme::mix(0xB808090C, 0xD80E1014, hv));
+        c.round(x, y, w, h, 12.0, theme::mix(theme::surface(), theme::panel_hover(), hv));
         c.outline(x, y, w, h, 12.0, 1.0, theme::mix(theme::hairline(), theme::hairline_strong(), hv));
         let (ix, iy, iw, ih) = (x + 5.0, y + 5.0, w - 10.0, w * 9.0 / 16.0 - 4.0);
         match self.thumbs.get(&shot.key()).cloned() {
             None => {
                 self.load_thumb(&shot);
-                c.round(ix, iy, iw, ih, 8.0, 0x12FFFFFF);
+                c.round(ix, iy, iw, ih, 8.0, theme::subtle());
                 c.icon(icons::CAMERA, 18.0, ix + iw / 2.0, iy + ih / 2.0, theme::text_muted());
             }
             Some(t) => {
@@ -374,7 +374,7 @@ impl Screenshots {
             }
         }
         let (py, ph) = (y + 46.0, h - 46.0);
-        c.round(x, py, w, ph, 12.0, 0x66000000);
+        c.round(x, py, w, ph, 12.0, theme::panel());
         c.outline(x, py, w, ph, 12.0, 1.0, theme::hairline());
         let Some(img) = self.big.clone() else {
             let t = if self.big_loading { "Loading..." } else { "This picture can't be shown" };

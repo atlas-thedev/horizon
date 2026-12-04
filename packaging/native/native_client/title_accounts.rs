@@ -18,7 +18,6 @@ use std::time::Duration;
 
 const ROW: f32 = 47.0;
 const CHIP_HEIGHT: f32 = 36.0;
-const PANEL_BG: u32 = 0xFC08090B;
 const REFRESH_MS: f64 = 1500.0;
 
 pub(super) fn tr(key: &str) -> String {
@@ -292,7 +291,7 @@ impl TitleAccounts {
             w,
             CHIP_HEIGHT,
             10.0,
-            theme::mix(0xE9090A0C, 0xFA121316, hover),
+            theme::mix(theme::surface(), theme::panel_hover(), hover),
         );
         c.outline(
             x,
@@ -301,7 +300,7 @@ impl TitleAccounts {
             CHIP_HEIGHT,
             10.0,
             1.0,
-            theme::mix(0x20FFFFFF, 0x36FFFFFF, hover),
+            theme::mix(theme::hairline_strong(), theme::border_hover(), hover),
         );
         avatars::draw(
             c,
@@ -365,7 +364,7 @@ impl TitleAccounts {
         }
         c.push_alpha(self.dropdown_motion);
         c.shadow(x, y + 4.0, w, h, 13.0, 21.0, 0xA4000000);
-        c.round(x, y, w, h, 13.0, PANEL_BG);
+        c.round(x, y, w, h, 13.0, theme::panel());
         c.outline(x, y, w, h, 13.0, 1.0, theme::hairline_strong());
         c.text(
             font::SEMIBOLD,
@@ -835,13 +834,13 @@ impl TitleAccounts {
         let over = ui.hover(c, x, y, w, ROW - 3.0);
         let hover = ui.anim_on(&format!("{key}#h"), over, 18.0);
         let base = if picked {
-            0x23FFFFFF
+            theme::panel_pressed()
         } else if account.current {
-            0x0DFFFFFF
+            theme::surface()
         } else {
-            0
+            theme::panel()
         };
-        c.round(x, y, w, ROW - 3.0, 8.0, theme::mix(base, 0x1AFFFFFF, hover));
+        c.round(x, y, w, ROW - 3.0, 8.0, theme::mix(base, theme::panel_hover(), hover));
         if picked {
             c.outline(x, y, w, ROW - 3.0, 8.0, 1.0, theme::hairline_strong());
         }
@@ -1093,7 +1092,7 @@ fn provider_button(
 ) -> bool {
     let id = format!("title:accounts:add:{provider}");
     let hover = ui.anim_on(&format!("{id}#h"), ui.hover(c, x, y, w, h), 18.0);
-    c.round(x, y, w, h, 11.0, theme::mix(0xC80B0C10, 0xFA16181D, hover));
+    c.round(x, y, w, h, 11.0, theme::mix(theme::surface(), theme::panel_hover(), hover));
     c.outline(
         x,
         y,
@@ -1104,7 +1103,7 @@ fn provider_button(
         theme::mix(theme::hairline(), theme::hairline_strong(), hover),
     );
     let icon = 34.0f32.min(h - 8.0);
-    c.round(x + 9.0, y + (h - icon) / 2.0, icon, icon, 8.0, 0xFF101115);
+    c.round(x + 9.0, y + (h - icon) / 2.0, icon, icon, 8.0, theme::panel());
     provider_mark(c, provider, x + 9.0 + icon / 2.0, y + h / 2.0, 17.0);
     let (text_x, text_y) = (x + 21.0 + icon, y + (h - 32.0) / 2.0);
     c.text(
@@ -1147,7 +1146,7 @@ fn provider_mark(c: &mut Canvas, provider: &str, cx: f32, cy: f32, size: f32) {
         }
         "native" => {
             let logo = icons::for_module("watermark", u32::MAX);
-            c.icon(logo, size, cx, cy, theme::WHITE);
+            c.icon(logo, size, cx, cy, theme::text_strong());
         }
         "offline" => c.icon(theme::I_WIFI_OFF, size, cx, cy, theme::text_strong()),
         _ => c.icon(theme::I_USER, size, cx, cy, theme::text_strong()),

@@ -444,18 +444,18 @@ impl RelayView {
         let mut ty = y + 56.0;
         // Search: icon + bare field in one box.
         let sf = ui.anim_on("relay:search#f", self.search.focused(ui), 14.0);
-        c.round(x + pad, ty, w - pad * 2.0, 34.0, 7.0, theme::mix(0xFF0B0C10, 0xFF0E1014, sf));
-        c.outline(x + pad, ty, w - pad * 2.0, 34.0, 7.0, 1.0, theme::mix(theme::hairline(), 0x47FFFFFF, sf));
+        c.round(x + pad, ty, w - pad * 2.0, 34.0, 7.0, theme::mix(theme::surface(), theme::panel_hover(), sf));
+        c.outline(x + pad, ty, w - pad * 2.0, 34.0, 7.0, 1.0, theme::mix(theme::hairline_strong(), theme::border_hover(), sf));
         c.icon(theme::I_SEARCH, 13.0, x + pad + 15.0, ty + 17.0, theme::text_muted());
         self.search.draw(ui, c, x + pad + 18.0, ty, w - pad * 2.0 - 18.0, 34.0, "Search conversations", 12.5);
         ty += 46.0;
         // Chats / Groups.
         let tw = (w - pad * 2.0) / 2.0;
-        c.round(x + pad, ty, w - pad * 2.0, 34.0, 7.0, 0xFF0C0D11);
+        c.round(x + pad, ty, w - pad * 2.0, 34.0, 7.0, theme::surface());
         c.outline(x + pad, ty, w - pad * 2.0, 34.0, 7.0, 1.0, theme::hairline());
         let tab_pos = ui.anim("relay:tab", self.tab as f32, 16.0);
-        c.shadow(x + pad + 3.0 + tab_pos * tw, ty + 4.0, tw - 6.0, 28.0, 5.0, 6.0, 0x66000000);
-        c.round(x + pad + 3.0 + tab_pos * tw, ty + 3.0, tw - 6.0, 28.0, 5.0, 0xFF1F2027);
+        c.shadow(x + pad + 3.0 + tab_pos * tw, ty + 4.0, tw - 6.0, 28.0, 5.0, 6.0, 0x44000000);
+        c.round(x + pad + 3.0 + tab_pos * tw, ty + 3.0, tw - 6.0, 28.0, 5.0, theme::panel_pressed());
         let viewing = snap.viewing.clone();
         let fu: i32 = snap.friends.iter().filter(|f| viewing.as_deref() != Some(format!("dm:{}", f.id).as_str())).map(|f| f.unread).sum();
         let gu: i32 = snap.groups.iter().filter(|g| viewing.as_deref() != Some(format!("g:{}", g.id).as_str())).map(|g| g.unread).sum();
@@ -670,14 +670,14 @@ impl RelayView {
         }
         let hv = ui.anim_on(&format!("row:{key}"), over, 14.0);
         let sv = ui.anim_on(&format!("rowsel:{key}"), sel, 14.0);
-        c.round(x, y, w, h, 7.0, theme::mix(theme::alpha(0x0DFFFFFF, hv), 0x10FFFFFF, sv));
+        c.round(x, y, w, h, 7.0, theme::mix(theme::alpha(theme::subtle_hover(), hv), theme::panel_pressed(), sv));
         if sv > 0.01 {
             c.outline(x, y, w, h, 7.0, 1.0, theme::alpha(theme::hairline_strong(), sv));
-            c.round(x, y + 8.0 + (h - 16.0) * (1.0 - sv) / 2.0, 2.0, (h - 16.0) * sv, 1.0, theme::alpha(theme::WHITE, sv));
+            c.round(x, y + 8.0 + (h - 16.0) * (1.0 - sv) / 2.0, 2.0, (h - 16.0) * sv, 1.0, theme::alpha(theme::accent(), sv));
         }
         let av = 36.0;
         let (ax, ay) = (x + 10.0, y + (h - av) / 2.0);
-        let ring = if sel { 0xFF15161A } else { 0xFF07080B };
+        let ring = if sel { theme::panel_pressed() } else { theme::surface() };
         if presence == -1 {
             c.round(ax, ay, av, av, 8.0, theme::mix(theme::name_color(Some(title)), 0xFF000000, 0.45));
             c.icon(theme::I_HASH, 17.0, ax + av / 2.0, ay + av / 2.0, 0xFFFFFFFF);
@@ -768,8 +768,8 @@ impl RelayView {
             let on = self.home_tab == i;
             let over = ui.hover(c, tx, by, bw, bh);
             let hv = ui.anim_on(&format!("relay:home:tab{i}"), over || on, 16.0);
-            c.round(tx, by, bw, bh, 7.0, theme::alpha(0xFFFFFFFF, if on { 0.1 } else { 0.05 * hv }));
-            let col = if on { theme::text_strong() } else { theme::mix(theme::text_secondary(), 0xFFDDDDDD, hv) };
+            c.round(tx, by, bw, bh, 7.0, if on { theme::panel_pressed() } else { theme::alpha(theme::subtle_hover(), hv) });
+            let col = if on { theme::text_strong() } else { theme::mix(theme::text_secondary(), theme::text_strong(), hv) };
             let lh = c.line_height(font::SEMIBOLD, 13.0);
             let lw = c.text(font::SEMIBOLD, 13.0, HOME_TABS[i], tx + 11.0, by + (bh - lh) / 2.0, col);
             if i == 2 {
@@ -796,9 +796,9 @@ impl RelayView {
             let on = self.home_tab == 4;
             let over = ui.hover(c, ax, by, aw, bh);
             let hv = ui.anim_on("relay:home:add", over, 16.0);
-            c.round(ax, by, aw, bh, 9.0, if on { 0xFFFFFFFF } else { theme::alpha(0xFFFFFFFF, 0.06 + 0.06 * hv) });
-            c.outline(ax, by, aw, bh, 9.0, 1.0, if on { 0xFFFFFFFF } else { theme::alpha(0xFFFFFFFF, 0.12 + 0.1 * hv) });
-            let col = if on { 0xFF000000 } else { theme::text_strong() };
+            c.round(ax, by, aw, bh, 9.0, if on { theme::accent() } else { theme::mix(theme::surface(), theme::panel_hover(), hv) });
+            c.outline(ax, by, aw, bh, 9.0, 1.0, if on { theme::accent() } else { theme::mix(theme::hairline_strong(), theme::border_hover(), hv) });
+            let col = if on { theme::solid_fg() } else { theme::text_strong() };
             c.icon(theme::I_USER_PLUS, 13.0, ax + 22.0, by + bh / 2.0, col);
             let lh = c.line_height(font::SEMIBOLD, 12.5);
             c.text(font::SEMIBOLD, 12.5, al, ax + 34.0, by + (bh - lh) / 2.0, col);
@@ -823,7 +823,7 @@ impl RelayView {
             c.outline(px, by, pw, nh, 9.0, 1.0, theme::alpha(col, 0.35));
             let t = c.ellipsize(font::MEDIUM, 12.0, note, pw - 60.0);
             let lh = c.line_height(font::MEDIUM, 12.0);
-            c.text(font::MEDIUM, 12.0, &t, px + 14.0, by + (nh - lh) / 2.0, theme::mix(col, 0xFFFFFFFF, 0.4));
+            c.text(font::MEDIUM, 12.0, &t, px + 14.0, by + (nh - lh) / 2.0, theme::readable_text(col, theme::panel()));
             by += nh + 14.0;
         }
         if self.armed.is_some() && ui.now - self.armed_at > 3000.0 {
@@ -908,7 +908,7 @@ impl RelayView {
         let line_color = if !f.online {
             theme::text_muted()
         } else if playing || !f.activity.is_empty() {
-            theme::mix(theme::ONLINE, 0xFFFFFFFF, 0.35)
+            theme::readable_text(theme::ONLINE, theme::surface())
         } else {
             theme::text_secondary()
         };
@@ -972,8 +972,8 @@ impl RelayView {
         }
         let focused = self.add_field.focused(ui);
         let fa = ui.anim_on("relay:addbox#f", focused, 14.0);
-        c.round(x, fy, w, fh, 8.0, 0x73000000);
-        c.outline(x, fy, w, fh, 8.0, 1.0, theme::mix(0x1AFFFFFF, 0x59FFFFFF, fa));
+        c.round(x, fy, w, fh, 8.0, theme::mix(theme::surface(), theme::panel_hover(), fa));
+        c.outline(x, fy, w, fh, 8.0, 1.0, theme::mix(theme::hairline_strong(), theme::border_hover(), fa));
         let bl = "Send Friend Request";
         let bw = c.text_width(font::BOLD, 12.5, bl) + 32.0;
         let bh = 32.0;
@@ -984,9 +984,9 @@ impl RelayView {
         let can = !query.is_empty();
         let over = can && ui.hover(c, bxx, byy, bw, bh);
         let hv = ui.anim_on("relay:addbtn", over, 16.0);
-        c.round(bxx, byy, bw, bh, 9.0, if can { theme::mix(0xFFFFFFFF, 0xE0FFFFFF, hv) } else { 0x40FFFFFF });
+        c.round(bxx, byy, bw, bh, 9.0, if can { theme::mix(theme::accent(), theme::surface(), 0.10 * hv) } else { theme::subtle() });
         let lh = c.line_height(font::BOLD, 12.5);
-        c.text(font::BOLD, 12.5, bl, bxx + 16.0, byy + (bh - lh) / 2.0, if can { 0xFF000000 } else { 0x99000000 });
+        c.text(font::BOLD, 12.5, bl, bxx + 16.0, byy + (bh - lh) / 2.0, if can { theme::solid_fg() } else { theme::text_muted() });
         if over {
             ui.cursor_hand = true;
         }
@@ -1023,7 +1023,7 @@ impl RelayView {
     #[allow(clippy::too_many_arguments)]
     fn profile_panel(&mut self, ui: &mut Ui, c: &mut Canvas, snap: &Snapshot, x: f32, y: f32, w: f32, h: f32) {
         c.push_clip(x, y, w, h);
-        c.round(x - 20.0, y, w + 20.0, h, 10.0, 0xFF0C0D11);
+        c.round(x - 20.0, y, w + 20.0, h, 10.0, theme::surface());
         let Some(f) = self.selected.as_deref().and_then(|s| s.strip_prefix("dm:")).and_then(|id| snap.friends.iter().find(|f| f.id == id)).cloned() else {
             common::empty(c, x, y, w, h, theme::I_USER, "Not a friend", "This chat is no longer in your friends list.");
             c.pop_clip();
@@ -1038,12 +1038,12 @@ impl RelayView {
         let av = 76.0;
         c.shadow(x + pad, ty + 6.0, av, av, av / 2.0, 22.0, theme::alpha(f.dot(), 0.22));
         avatars::draw_round(c, f.skin.as_deref(), x + pad, ty, av);
-        c.circle(x + pad + av - 9.0, ty + av - 9.0, 11.0, 0xFF0C0D11);
+        c.circle(x + pad + av - 9.0, ty + av - 9.0, 11.0, theme::surface());
         c.circle(x + pad + av - 9.0, ty + av - 9.0, 7.5, f.dot());
         ty += av + 12.0;
         // Name, @handle, presence.
         let display = c.ellipsize(font::BOLD, 19.0, &f.profile_name(), iw);
-        c.text(font::BOLD, 19.0, &display, x + pad, ty, f.profile_name_color().unwrap_or(theme::text_strong()));
+        c.text(font::BOLD, 19.0, &display, x + pad, ty, f.profile_name_color().map_or(theme::text_strong(), |col| theme::readable_text(col, theme::surface())));
         ty += 26.0;
         c.text(font::REGULAR, 12.0, &format!("@{}", f.name), x + pad, ty, theme::text_muted());
         ty += 19.0;
@@ -1055,7 +1055,7 @@ impl RelayView {
             "Offline".to_owned()
         };
         let line = c.ellipsize(font::MEDIUM, 11.5, &line, iw);
-        c.text(font::MEDIUM, 11.5, &line, x + pad, ty, if f.online { theme::mix(f.dot(), 0xFFFFFFFF, 0.45) } else { theme::text_muted() });
+        c.text(font::MEDIUM, 11.5, &line, x + pad, ty, if f.online { theme::readable_text(f.dot(), theme::surface()) } else { theme::text_muted() });
         ty += 26.0;
         match &p {
             None => {
@@ -1072,7 +1072,7 @@ impl RelayView {
                     let bh = if f.server_address.is_empty() { 59.0 } else { 82.0 };
                     c.round(x + pad, ty, iw, bh, 12.0, theme::subtle());
                     c.outline(x + pad, ty, iw, bh, 12.0, 1.0, theme::hairline());
-                    c.round(x + pad + 12.0, ty + 13.0, 32.0, 32.0, 8.0, 0xFF213126);
+                    c.round(x + pad + 12.0, ty + 13.0, 32.0, 32.0, 8.0, theme::mix(theme::surface(), 0xFF749664, 0.22));
                     c.icon(if f.server_address.is_empty() { theme::I_PLAY } else { theme::I_SERVER }, 15.0, x + pad + 28.0, ty + 29.0, theme::ONLINE);
                     let title = c.ellipsize(font::BOLD, 12.5, &act, iw - 68.0);
                     c.text(font::BOLD, 12.5, &title, x + pad + 54.0, ty + 11.0, theme::text_strong());
@@ -1180,7 +1180,7 @@ impl RelayView {
         let mh = labels.len() as f32 * ih + 12.0;
         let (mx, my) = (self.menu_x.min(w_all - mw - 8.0), self.menu_y.min(h_all - mh - 8.0));
         c.shadow(mx, my + 6.0, mw, mh, 12.0, 24.0, 0x99000000);
-        c.round(mx, my, mw, mh, 12.0, 0xFF121318);
+        c.round(mx, my, mw, mh, 12.0, theme::panel());
         c.outline(mx, my, mw, mh, 12.0, 1.0, theme::hairline_strong());
         let mut picked = None;
         for (i, label) in labels.iter().enumerate() {
@@ -1188,8 +1188,9 @@ impl RelayView {
             let danger = i == labels.len() - 1;
             let over = ui.hover(c, mx + 6.0, iy, mw - 12.0, ih);
             let hv = ui.anim_on(&format!("relay:ctx:{i}"), over, 18.0);
-            c.round(mx + 6.0, iy, mw - 12.0, ih, 8.0, theme::alpha(if danger { 0xFFEF4444 } else { 0xFFFFFFFF }, 0.1 * hv));
-            let col = if danger { theme::mix(0xFFFCA5A5, 0xFFFFFFFF, hv * 0.3) } else { theme::mix(theme::text(), theme::text_strong(), hv) };
+            c.round(mx + 6.0, iy, mw - 12.0, ih, 8.0, theme::alpha(if danger { 0xFFEF4444 } else { theme::text_strong() }, 0.1 * hv));
+            let danger_fg = theme::readable_text(theme::DANGER, theme::panel());
+            let col = if danger { danger_fg } else { theme::mix(theme::text(), theme::text_strong(), hv) };
             c.icon(icons[i], 14.0, mx + 24.0, iy + ih / 2.0, col);
             let lh = c.line_height(font::MEDIUM, 12.5);
             c.text(font::MEDIUM, 12.5, label, mx + 40.0, iy + (ih - lh) / 2.0, col);
@@ -1230,7 +1231,7 @@ impl RelayView {
         let (dw, dh) = (340.0, 168.0);
         let (dx, dy) = ((w_all - dw) / 2.0, (h_all - dh) / 2.0);
         c.shadow(dx, dy + 8.0, dw, dh, 10.0, 32.0, 0xAA000000);
-        c.round(dx, dy, dw, dh, 10.0, 0xFF121318);
+        c.round(dx, dy, dw, dh, 10.0, theme::panel());
         c.outline(dx, dy, dw, dh, 10.0, 1.0, theme::hairline_strong());
         c.text(font::BOLD, 15.0, "Set nickname", dx + 20.0, dy + 18.0, theme::text_strong());
         let shown = c.ellipsize(font::REGULAR, 12.0, &name, dw - 190.0);
@@ -1261,7 +1262,7 @@ impl RelayView {
         let dh = 460.0f32.min(h_all - 48.0);
         let (dx, dy) = ((w_all - dw) / 2.0, (h_all - dh) / 2.0);
         c.shadow(dx, dy + 8.0, dw, dh, 10.0, 32.0, 0xAA000000);
-        c.round(dx, dy, dw, dh, 10.0, 0xFF121318);
+        c.round(dx, dy, dw, dh, 10.0, theme::panel());
         c.outline(dx, dy, dw, dh, 10.0, 1.0, theme::hairline_strong());
         c.text(font::BOLD, 15.0, "New group", dx + 20.0, dy + 18.0, theme::text_strong());
         c.text(font::REGULAR, 12.0, "Name your group and pick friends to invite.", dx + 20.0, dy + 40.0, theme::text_muted());
@@ -1277,7 +1278,7 @@ impl RelayView {
         c.text(font::SEMIBOLD, 11.0, &lbl, dx + 20.0, list_y, theme::text_muted());
         list_y += 18.0;
         list_h -= 18.0;
-        c.round(dx + 20.0, list_y, dw - 40.0, list_h, 7.0, 0xFF0A0B0F);
+        c.round(dx + 20.0, list_y, dw - 40.0, list_h, 7.0, theme::surface());
         c.outline(dx + 20.0, list_y, dw - 40.0, list_h, 7.0, 1.0, theme::hairline());
         let off = self.group_scroll.begin(ui, c, dx + 20.0, list_y, dw - 40.0, list_h);
         let mut fy = list_y + 6.0 - off;
@@ -1290,7 +1291,7 @@ impl RelayView {
                 if fy + rh >= list_y && fy <= list_y + list_h {
                     let picked = self.group_picked.contains(&f.id);
                     let over = ui.hover(c, dx + 26.0, fy, dw - 52.0, rh);
-                    c.round(dx + 26.0, fy, dw - 52.0, rh, 6.0, if picked { 0x1A22C55E } else if over { 0x0DFFFFFF } else { 0 });
+                    c.round(dx + 26.0, fy, dw - 52.0, rh, 6.0, if picked { 0x1A22C55E } else if over { theme::subtle_hover() } else { 0 });
                     if ui.clicked(c, &format!("relay:grp:f:{}", f.id), dx + 26.0, fy, dw - 52.0, rh) && !self.group_picked.remove(&f.id) {
                         self.group_picked.insert(f.id.clone());
                     }
@@ -1298,7 +1299,7 @@ impl RelayView {
                     let nm = c.ellipsize(font::SEMIBOLD, 12.5, f.display(), dw - 140.0);
                     c.text(font::SEMIBOLD, 12.5, &nm, dx + 68.0, fy + 11.0, theme::text_strong());
                     let (bx, by) = (dx + dw - 54.0, fy + 10.0);
-                    c.round(bx, by, 18.0, 18.0, 4.0, if picked { theme::ONLINE } else { 0x1AFFFFFF });
+                    c.round(bx, by, 18.0, 18.0, 4.0, if picked { theme::ONLINE } else { theme::subtle_hover() });
                     if picked {
                         c.icon(theme::I_CHECK, 11.0, bx + 9.0, by + 9.0, theme::solid_fg());
                     }
@@ -1336,7 +1337,7 @@ impl RelayView {
             return;
         }
         c.shadow(x, y + 6.0, w, h, 14.0, 26.0, 0xAA000000);
-        c.round(x, y, w, h, 14.0, 0xFF101115);
+        c.round(x, y, w, h, 14.0, theme::panel());
         c.outline(x, y, w, h, 14.0, 1.0, theme::hairline_strong());
         c.text(font::SEMIBOLD, 13.5, "Chat settings", x + 16.0, y + 14.0, theme::text_strong());
         let mut ry = y + 46.0;
@@ -1486,13 +1487,13 @@ fn person_card(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, na
     let ch = 68.0;
     let over = ui.hover(c, x, y, w, ch);
     let hv = ui.anim_on(&format!("relay:card:{id}"), over, 16.0);
-    c.round(x, y, w, ch, 8.0, theme::alpha(0xFFFFFFFF, 0.025 + 0.02 * hv));
-    c.outline(x, y, w, ch, 8.0, 1.0, theme::alpha(0xFFFFFFFF, 0.07 + 0.05 * hv));
+    c.round(x, y, w, ch, 8.0, theme::mix(theme::surface(), theme::panel_hover(), hv));
+    c.outline(x, y, w, ch, 8.0, 1.0, theme::mix(theme::hairline(), theme::hairline_strong(), hv));
     let av = 40.0;
     let (ax, ay) = (x + 16.0, y + (ch - av) / 2.0);
     avatars::draw(c, skin, ax, ay, av, 8.0);
     if dot != 0 {
-        c.circle(ax + av - 1.0, ay + av - 1.0, 6.5, 0xFF0B0C10);
+        c.circle(ax + av - 1.0, ay + av - 1.0, 6.5, theme::surface());
         c.circle(ax + av - 1.0, ay + av - 1.0, 4.5, dot);
     }
     let tx = ax + av + 14.0;

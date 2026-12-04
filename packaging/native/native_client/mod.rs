@@ -1423,7 +1423,11 @@ pub(super) fn preload_title_world(root: &std::path::Path) {
     horizon_client::native_skins::set_asset_reader(net::texture_bytes);
     drop(horizon_client::native_skins::directory());
     let cfg = UiConfig::load(game_dir().as_deref());
-    native_ui::theme::set_palette(cfg.game_theme.as_ref().map(game_theme::Preference::palette));
+    native_ui::theme::set_palette(Some(
+        cfg.game_theme
+            .as_ref()
+            .map_or_else(|| game_theme::Preference::default().palette(), game_theme::Preference::palette),
+    ));
     {
         let mut source = RESOURCES.lock().unwrap_or_else(|e| e.into_inner());
         if source.is_none() {

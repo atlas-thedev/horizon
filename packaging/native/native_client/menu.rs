@@ -23,9 +23,18 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub const TABS: [&str; 7] = ["Mods", "Locker", "Emotes", "Settings", "Screenshots", "Music", "Waypoints"];
-/// The order the rail shows the tabs in (Emotes & Cosmetics are unified inside Locker; the TAB_* numbers stay stable).
-const RAIL_ORDER: [usize; 6] = [0, 1, 6, 3, 4, 5];
+pub const TABS: [&str; 7] = ["Mods", "Wardrobe", "Emotes", "Settings", "Screenshots", "Music", "Waypoints"];
+/// The order the nav bar shows the tabs in (Emotes & Cosmetics are unified inside Wardrobe; the TAB_* numbers stay stable).
+const NAV_ORDER: [usize; 6] = [0, 1, 6, 3, 4, 5];
+const TAB_ICONS: [u32; 7] = [
+    theme::I_NAV_MODS,
+    theme::I_NAV_LOCKER,
+    theme::I_SMILE,
+    theme::I_NAV_SETTINGS,
+    icons::CAMERA,
+    icons::MUSIC,
+    theme::I_MAP_PIN,
+];
 pub const TAB_MODS: usize = 0;
 pub const TAB_LOCKER: usize = 1;
 pub const TAB_COSMETICS: usize = 1;
@@ -34,17 +43,14 @@ pub const TAB_SETTINGS: usize = 3;
 pub const TAB_SHOTS: usize = 4;
 pub const TAB_MUSIC: usize = 5;
 pub const TAB_WAYPOINTS: usize = 6;
-const RAIL: f32 = 54.0;
-/// Corner radius of the floating top bars, squared off a little so square avatars sit well.
-const PILL_R: f32 = 13.0;
 const CHIPS: [&str; 7] = ["All", "New", "Favorites", "HUD", "Mechanic", "Visual", "Settings"];
 const CHIP_ICONS: [u32; 7] = [theme::I_GRID, theme::I_SPARKLES, theme::I_HEART, theme::I_LAYOUT, theme::I_MOUSE, theme::I_EYE, theme::I_SLIDERS];
 /// Mods new in this version: a NEW badge on their card and the New category.
 const NEW_MODS: [&str; 6] = ["waypoints", "damage-tint", "hitbox-colours", "no-hurt-cam", "voice", "emotes"];
 const NEW_RED: u32 = 0xFFEF4444;
-pub const PANEL_BG: u32 = 0xF205060A;
-pub const CARD: u32 = 0xB808090C;
-pub const CARD_HOVER: u32 = 0xD80E1014;
+pub const PANEL_BG: u32 = 0xFF101010;
+pub const CARD: u32 = 0xFF0A0A0A;
+pub const CARD_HOVER: u32 = 0xFF202020;
 /// Card state colours (everything else stays monochrome like the rest of the Native UI).
 const ON: u32 = 0xFF22C55E;
 const OFF: u32 = 0xFFEF4444;
@@ -280,6 +286,7 @@ pub struct Menu {
     chip: usize,
     result_key: String,
     list_view: bool,
+    profiles_open: bool,
     selected: Option<String>,
     search: TextField,
     grid: Scroll,
@@ -348,6 +355,7 @@ impl Menu {
             chip: 0,
             result_key: String::new(),
             list_view: false,
+            profiles_open: false,
             selected: None,
             search,
             grid: Scroll::new("grid"),
@@ -420,6 +428,10 @@ impl Menu {
             if !self.search.is_empty() {
                 self.search.clear();
             }
+            return true;
+        }
+        if self.profiles_open && self.tab == TAB_MODS && self.selected.is_none() {
+            self.profiles_open = false;
             return true;
         }
         if self.confirm_reset {
@@ -513,132 +525,123 @@ impl Menu {
             }
             return Action::None;
         }
-        let e = ease(clamp01(((ui.now - self.shown_at) / 260.0) as f32));
-        if in_world {
-            c.fill(0.0, 0.0, w_all, h_all, theme::alpha(0xA0000000, e));
-        }
-        let edge = (w_all.min(h_all) * 0.035).clamp(10.0, 30.0);
-        let ww = w_all - edge * 2.0;
-        let wh = h_all - edge * 2.0;
-        let x0 = (w_all - ww) / 2.0;
-        let y0 = (h_all - wh) / 2.0 + (1.0 - e) * 18.0;
-        c.push_alpha(e);
-
-        let labeled = ww >= 940.0;
-        let rw = if labeled { 164.0 } else { 64.0 };
-        panel(c, x0, y0, rw, wh);
-        if let Some(logo) = self.logo.clone() {
-            let x = if labeled { x0 + 15.0 } else { x0 + (rw - 32.0) / 2.0 };
-            c.stamp(LOGO_KEY, &logo, x, y0 + 16.0, 32.0, 32.0, true, theme::text_strong());
-            if labeled {
-                let center = y0 + 32.0 - c.line_height(font::SEMIBOLD, 16.0) / 2.0;
-                c.text(font::SEMIBOLD, 16.0, "Native", x + 44.0, center, theme::text_strong());
-            }
-        }
-        c.fill(x0 + 16.0, y0 + 60.0, rw - 32.0, 1.0, theme::hairline());
-        let mut ty = y0 + 72.0;
-        let tab_icons =
-            [theme::I_NAV_MODS, theme::I_NAV_LOCKER, theme::I_SMILE, theme::I_NAV_SETTINGS, icons::CAMERA, icons::MUSIC, theme::I_MAP_PIN];
-        // every tab and the close tile fit, however short the window is
-        let step = ((wh - 72.0 - 18.0 - RAIL) / RAIL_ORDER.len() as f32).clamp(20.0, RAIL + 8.0);
-        let size = (step - 6.0).clamp(20.0, RAIL);
-        let tw = if labeled { rw - 20.0 } else { size };
-        let tx = x0 + (rw - tw) / 2.0;
-        for i in RAIL_ORDER {
-            if rail_tile_sized(ui, c, &format!("menu:tab:{i}"), [tx, ty, tw, size], tab_icons[i], TABS[i], self.tab == i) {
-                self.set_tab(i, ui.now);
-            }
-            ty += step;
-        }
-        let close = super::servers_view::tr("gui.close", "Close");
-        if rail_tile_sized(ui, c, "menu:rail:close", [tx, y0 + wh - size - 12.0, tw, size], theme::I_X, &close, false) {
-            c.pop_alpha();
-            return Action::Close;
+        c.fill(0.0, 0.0, w_all, h_all, theme::page());
+        let margin = (w_all * 0.027).clamp(12.0, 38.0);
+        let width = (w_all - 2.0 * margin).max(0.0);
+        let top_action = self.draw_top_bar(ui, c, margin, width, who);
+        if top_action != Action::None {
+            return top_action;
         }
 
-        // Toolbar pill.
-        let mx = x0 + rw + 12.0;
-        let mw = ww - rw - 12.0;
-        let tb_h = 40.0;
-        let mods_grid = self.tab == TAB_MODS && self.selected.is_none();
-        let (tb_w, tb_action) = self.toolbar(ui, c, mx, y0, tb_h, mods_grid);
-        if tb_action == Action::EditHud {
-            action = Action::EditHud;
+        let page_y = self.draw_navigation(ui, c, margin, 66.0, width) + 13.0;
+        let page_h = h_all - page_y - margin;
+        if page_h < 32.0 {
+            return Action::None;
         }
-        if let Some(who) = who {
-            let hw = c.text_width(font::SEMIBOLD, 12.0, who);
-            let av = tb_h - 14.0;
-            let pw = hw + av + 30.0;
-            let px = mx + mw - pw;
-            if px > mx + tb_w + 20.0 {
-                c.shadow(px, y0 + 3.0, pw, tb_h, PILL_R, 18.0, 0x66000000);
-                c.round(px, y0, pw, tb_h, PILL_R, theme::surface_or(PANEL_BG));
-                c.outline(px, y0, pw, tb_h, PILL_R, 1.0, theme::hairline_strong());
-                let (ax, ay) = (px + 7.0, y0 + (tb_h - av) / 2.0);
-                avatar(c, who, ax, ay, av, 7.0);
-                // Online dot, bottom-right of the head.
-                c.circle(ax + av - 3.0, ay + av - 3.0, 5.0, 0xFF05060A);
-                c.circle(ax + av - 3.0, ay + av - 3.0, 3.5, theme::ONLINE);
-                let lh = c.line_height(font::SEMIBOLD, 12.0);
-                c.text(font::SEMIBOLD, 12.0, who, ax + av + 11.0, y0 + (tb_h - lh) / 2.0, theme::text());
-            }
-        }
-
-        // Main panel.
-        let py = y0 + tb_h + 10.0;
-        let ph = wh - tb_h - 10.0;
-        panel(c, mx, py, mw, ph);
-        let hh = 60.0;
-        c.fill(mx + 1.0, py + hh, mw - 2.0, 1.0, theme::hairline());
-        let (bx, by, bw, bh) = (mx + 20.0, py + hh + 16.0, mw - 40.0, ph - hh - 32.0);
         let pe = ease(clamp01(((ui.now - self.page_at) / 220.0) as f32));
+        c.push_alpha(pe);
         match self.tab {
             TAB_MODS => {
                 if let Some(id) = self.selected.clone() {
-                    c.push_alpha(pe);
-                    let a = self.mod_page(ui, c, mods, cfg, &id, mx, py, mw, ph);
+                    let a = self.mod_page(ui, c, mods, cfg, &id, margin, page_y, width, page_h);
                     if a != Action::None {
                         action = a;
                     }
-                    c.pop_alpha();
                 } else {
-                    let tx = header(c, "Mods", mx, py, hh);
-                    let sw = (mx + mw - 20.0 - tx - 30.0).clamp(160.0, 340.0);
-                    self.draw_search(ui, c, mx + mw - 20.0 - sw, py + (hh - 34.0) / 2.0, sw, 34.0);
-                    let cw = 184.0f32.min(bw * 0.24);
-                    let a = self.categories(ui, c, mods, bx, by, cw, bh);
-                    if a != Action::None {
-                        action = a;
-                    }
-                    c.fill(bx + cw + 12.0, by, 1.0, bh, theme::hairline());
-                    let (gx, gw) = (bx + cw + 26.0, bw - cw - 26.0);
-                    let ge = ease(clamp01(((ui.now - self.grid_at) / 220.0) as f32));
-                    c.push_alpha(ge);
-                    self.mods_grid(ui, c, mods, gx, by + (1.0 - ge) * 10.0, gw, bh);
-                    c.pop_alpha();
+                    self.draw_mods_page(ui, c, mods, margin, page_y, width, page_h);
                 }
             }
             TAB_LOCKER | TAB_SHOTS | TAB_MUSIC | TAB_WAYPOINTS => {
-                header(c, TABS[self.tab], mx, py, hh);
-                c.push_alpha(pe);
-                let a = self.other_tab(ui, c, cfg, mods, bx, by + (1.0 - pe) * 10.0, bw, bh);
+                let a = self.other_tab(ui, c, cfg, mods, margin, page_y, width, page_h);
                 if a != Action::None {
                     action = a;
                 }
-                c.pop_alpha();
             }
             _ => {
-                header(c, "Settings", mx, py, hh);
-                c.push_alpha(pe);
-                let a = self.settings(ui, c, mods, cfg, who, bx, by + (1.0 - pe) * 10.0, bw, bh);
+                let a = self.settings(ui, c, mods, cfg, who, margin, page_y, width, page_h);
                 if a != Action::None {
                     action = a;
                 }
-                c.pop_alpha();
             }
         }
         c.pop_alpha();
         action
+    }
+
+    fn draw_top_bar(&mut self, ui: &mut Ui, c: &mut Canvas, x: f32, width: f32, who: Option<&str>) -> Action {
+        c.fill(0.0, 0.0, c.width(), 60.0, theme::surface());
+        c.fill(0.0, 59.0, c.width(), 1.0, theme::hairline());
+        c.icon(icons::for_module("watermark", u32::MAX), 28.0, x + 14.0, 30.0, theme::text_strong());
+        c.text(font::BOLD, 18.0, "Native", x + 39.0, 19.0, theme::text_strong());
+        let right = x + width;
+        let close = super::servers_view::tr("gui.close", "Close");
+        if ui.icon_button(c, "menu:close", right - 44.0, 8.0, 44.0, theme::I_X, Some(&close)) {
+            return Action::Close;
+        }
+        if ui.button(c, "menu:tb:hud", right - 176.0, 8.0, 120.0, 44.0, "Edit HUD", theme::I_MOVE, ui::BTN_GLASS) {
+            return Action::EditHud;
+        }
+        if width >= 490.0
+            && let Some(who) = who
+        {
+            avatar(c, who, right - 216.0, 14.0, 32.0, 7.0);
+            if ui.hover(c, right - 216.0, 14.0, 32.0, 32.0) {
+                ui.tip(who);
+            }
+        }
+        Action::None
+    }
+
+    fn draw_navigation(&mut self, ui: &mut Ui, c: &mut Canvas, x: f32, y: f32, w: f32) -> f32 {
+        let count = NAV_ORDER.len();
+        let compact = w < count as f32 * 120.0;
+        let (gap, h) = if compact { (4.0, 54.0) } else { (6.0, 47.0) };
+        let cell = (w - (count - 1) as f32 * gap) / count as f32;
+        for (i, &item) in NAV_ORDER.iter().enumerate() {
+            let bx = x + i as f32 * (cell + gap);
+            let tab_name = if compact && cell < 85.0 && item == TAB_SHOTS { "Shots" } else { TABS[item] };
+            let clicked = if compact {
+                compact_tab(ui, c, &format!("menu:tab:{item}"), bx, y, cell, h, TAB_ICONS[item], tab_name, self.tab == item)
+            } else {
+                nav_tab(ui, c, &format!("menu:tab:{item}"), bx, y, cell, h, TAB_ICONS[item], tab_name, self.tab == item)
+            };
+            if clicked {
+                self.set_tab(item, ui.now);
+            }
+        }
+        let end = y + h + gap;
+        c.fill(x, end, w, 1.0, theme::hairline());
+        end
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_mods_page(&mut self, ui: &mut Ui, c: &mut Canvas, mods: &mut Modules, x: f32, y: f32, w: f32, h: f32) {
+        let (size, gap) = (42.0, 6.0);
+        let tools_w = size * 4.0 + gap * 3.0;
+        let right = x + w - tools_w;
+        self.draw_search(ui, c, x, y, (right - x - 12.0).max(80.0), size);
+        if pill_icon(ui, c, "menu:tb:grid", right, y, size, theme::I_GRID, !self.list_view, Some("Grid")) {
+            self.list_view = false;
+        }
+        if pill_icon(ui, c, "menu:tb:list", right + size + gap, y, size, theme::I_LIST, self.list_view, Some("List")) {
+            self.list_view = true;
+        }
+        let sort_tip = if self.sort_enabled { "Enabled first" } else { "Default order" };
+        if pill_icon(ui, c, "menu:tb:sort", right + 2.0 * (size + gap), y, size, theme::I_SLIDERS, self.sort_enabled, Some(sort_tip)) {
+            self.sort_enabled = !self.sort_enabled;
+        }
+        if pill_icon(ui, c, "menu:tb:profiles", right + 3.0 * (size + gap), y, size, theme::I_LAYERS, self.profiles_open, Some("Profiles")) {
+            self.profiles_open = !self.profiles_open;
+        }
+        let filters_y = y + size + 12.0;
+        if self.profiles_open {
+            self.profiles_list(ui, c, mods, x, filters_y + 10.0, w, (y + h - filters_y - 10.0).max(40.0));
+            return;
+        }
+        let grid_y = self.filters(ui, c, x, filters_y, w) + 13.0;
+        if grid_y < y + h {
+            self.mods_grid(ui, c, mods, x, grid_y, (w - 6.0).max(0.0), y + h - grid_y);
+        }
     }
 
     /// The tabs another part of the port draws (locker, screenshots, music, waypoints).
@@ -667,47 +670,18 @@ impl Menu {
         Action::None
     }
 
-    /// Floating pill above the panel. Returns its width and what was pressed.
-    fn toolbar(&mut self, ui: &mut Ui, c: &mut Canvas, x: f32, y: f32, h: f32, grid_tab: bool) -> (f32, Action) {
-        let w = if grid_tab { 206.0 + h - 4.0 } else { 120.0 };
-        c.shadow(x, y + 3.0, w, h, PILL_R, 18.0, 0x66000000);
-        c.round(x, y, w, h, PILL_R, theme::surface_or(PANEL_BG));
-        c.outline(x, y, w, h, PILL_R, 1.0, theme::hairline_strong());
-        let mut action = Action::None;
-        if ui.button(c, "menu:tb:hud", x + 4.0, y + 4.0, 112.0, h - 8.0, "Edit HUD", theme::I_MOVE, ui::BTN_GHOST) {
-            action = Action::EditHud;
-        }
-        if grid_tab {
-            c.fill(x + 122.0, y + 10.0, 1.0, h - 20.0, theme::hairline_strong());
-            if pill_icon(ui, c, "menu:tb:grid", x + 130.0, y + 4.0, h - 8.0, theme::I_GRID, !self.list_view) {
-                self.list_view = false;
-            }
-            if pill_icon(ui, c, "menu:tb:list", x + 130.0 + h - 4.0, y + 4.0, h - 8.0, theme::I_LIST, self.list_view) {
-                self.list_view = true;
-            }
-            let sx = x + 130.0 + 2.0 * (h - 4.0);
-            if pill_icon(ui, c, "menu:tb:sort", sx, y + 4.0, h - 8.0, theme::I_SLIDERS, self.sort_enabled) {
-                self.sort_enabled = !self.sort_enabled;
-            }
-            if ui.hover(c, sx, y + 4.0, h - 8.0, h - 8.0) {
-                ui.tip(if self.sort_enabled { "Enabled first" } else { "Default order" });
-            }
-        }
-        (w, action)
-    }
-
     fn draw_search(&mut self, ui: &mut Ui, c: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
         let f = self.search.focused(ui);
         let fa = ui.anim_on("menu:search#f", f, 14.0);
-        c.round(x, y, w, h, h / 2.0, theme::mix(0xB808090C, 0xE00E1014, fa));
+        c.round(x, y, w, h, h / 2.0, theme::mix(theme::surface(), theme::panel_hover(), fa));
         c.outline(x, y, w, h, h / 2.0, 1.0, theme::mix(theme::hairline_strong(), theme::border_hover(), fa));
-        c.icon(theme::I_SEARCH, 14.0, x + 18.0, y + h / 2.0, theme::text_muted());
+        c.icon(theme::I_SEARCH, 17.0, x + 19.0, y + h / 2.0, theme::text_muted());
         let clear = !self.search.is_empty();
         if ui.pressed && ui.hover(c, x, y, w - if clear { 32.0 } else { 0.0 }, h) {
             self.search.focus(ui);
             ui.focus_claimed = true;
         }
-        self.search.draw(ui, c, x + 20.0, y, w - if clear { 54.0 } else { 24.0 }, h, "Search modules", 12.5);
+        self.search.draw(ui, c, x + 29.0, y, w - if clear { 61.0 } else { 34.0 }, h, "Search modules", 14.0);
         if clear && ui.icon_button(c, "menu:search:clear", x + w - 30.0, y + (h - 24.0) / 2.0, 24.0, theme::I_X, None) {
             self.search.clear();
             self.search.focus(ui);
@@ -782,11 +756,11 @@ impl Menu {
         if self.list_view {
             cols = if w > 640.0 { 2 } else { 1 };
             card_w = (w - gap * (cols - 1) as f32) / cols as f32;
-            card_h = 60.0;
+            card_h = 68.0;
         } else {
-            cols = (((w + gap) / (150.0 + gap)) as usize).max(2);
+            cols = (((w + gap) / (205.0 + gap)) as usize).clamp(1, 6);
             card_w = (w - gap * (cols - 1) as f32) / cols as f32;
-            card_h = 156.0;
+            card_h = 148.0;
         }
         let off = self.grid.begin(ui, c, x, y, w + 6.0, h);
         let mut opened: Option<String> = None;
@@ -812,60 +786,55 @@ impl Menu {
         }
     }
 
-    /// Feather-style tile: icon and name on top, a wide ENABLED / DISABLED bar and a settings gear along the bottom.
     #[allow(clippy::too_many_arguments)]
     fn card(&mut self, ui: &mut Ui, c: &mut Canvas, mods: &mut Modules, mi: usize, x: f32, y: f32, w: f32, h: f32, index: usize) -> bool {
+        let art = self.art_for(mods.all[mi].state.id);
         let m = &mut mods.all[mi];
         let id = format!("menu:card:{}", m.state.id);
-        let e = ease(clamp01(((ui.now - self.grid_at - 40.0 - index as f64 * 18.0) / 300.0) as f32));
+        let e = ease(clamp01(((ui.now - self.grid_at - 20.0 - index.min(15) as f64 * 14.0) / 260.0) as f32));
         c.push_alpha(e);
-        let y = y + (1.0 - e) * 12.0;
+        let y = y + (1.0 - e) * 8.0;
         let over = ui.hover(c, x, y, w, h);
-        let mut click = ui.clicked(c, &id, x, y, w, h - 44.0);
-        let hv = ui.anim_on(&format!("{id}#h"), over, 14.0);
-        let on = ui.anim_on(&format!("{id}#on"), m.state.enabled, 14.0);
-        c.round(x, y, w, h, 12.0, card_color(hv));
-        if on > 0.01 {
-            glow(c, x, y, w, (h - 44.0) * 0.9, 12.0, theme::alpha(0x14FFFFFF, on));
-        }
-        c.outline(
-            x,
-            y,
-            w,
-            h,
-            12.0,
-            1.0,
-            theme::mix(theme::mix(theme::hairline(), theme::hairline_strong(), on), theme::border_hover(), hv),
+        let hover = ui.anim_on(&format!("{id}#h"), over, 14.0);
+        c.round(x, y, w, h, 12.0, theme::mix(theme::surface(), theme::panel_hover(), hover));
+        c.outline(x, y, w, h, 12.0, 1.0, theme::mix(theme::hairline(), theme::hairline_strong(), hover));
+        c.round(x + 12.0, y + 11.0, 37.0, 37.0, 8.0, theme::panel_pressed());
+        let enabled = m.state.enabled;
+        module_icon(
+            c,
+            art.as_ref(),
+            &m.state,
+            21.0,
+            x + 30.5,
+            y + 29.5,
+            if enabled { theme::text_strong() } else { theme::text_secondary() },
         );
-        let iy = y + (h - 44.0) * 0.42;
-        let art = self.art_for(m.state.id);
-        module_icon(c, art.as_ref(), &m.state, 30.0, x + w / 2.0, iy - hv * 2.0, theme::mix(theme::mix(0xFF52525B, theme::text_secondary(), hv), theme::text_strong(), on));
-        if NEW_MODS.contains(&m.state.id) {
-            new_badge(c, x + 10.0, y + 10.0);
-        }
-        let name = c.ellipsize(font::SEMIBOLD, 12.5, &label(m.state.name), w - 20.0);
-        let nw = c.text_width(font::SEMIBOLD, 12.5, &name);
-        c.text(font::SEMIBOLD, 12.5, &name, x + (w - nw) / 2.0, y + h - 44.0 - 26.0, theme::mix(theme::text(), theme::text_strong(), on));
-        if heart(ui, c, &format!("{id}:fav"), &mut m.state.favorite, x + w - 32.0, y + 8.0, over) {
-            click = false;
+        let mut open = ui.clicked(c, &id, x, y, w - 35.0, h - 33.0);
+        if heart(ui, c, &format!("{id}:fav"), &mut m.state.favorite, x + w - 34.0, y + 9.0, true) {
+            open = false;
             mods.changed();
         }
         let m = &mut mods.all[mi];
-        let (bx, by, bw) = (x + 42.0, y + h - 38.0, w - 52.0);
-        if ui.icon_button(c, &format!("{id}:gear"), x + 10.0, by, 28.0, theme::I_SETTINGS, Some("Settings")) {
-            click = true;
+        let name = c.ellipsize(font::SEMIBOLD, 15.0, &label(m.state.name), w - 24.0);
+        c.text(font::SEMIBOLD, 15.0, &name, x + 12.0, y + 53.0, theme::text_strong());
+        let desc = c.ellipsize(font::REGULAR, 12.0, &label(m.state.description), w - 24.0);
+        c.text(font::REGULAR, 12.0, &desc, x + 12.0, y + 76.0, theme::text_secondary());
+        c.fill(x + 11.0, y + h - 35.0, w - 22.0, 1.0, theme::hairline());
+        if ui.icon_button(c, &format!("{id}:settings"), x + 7.0, y + h - 31.0, 27.0, theme::I_SETTINGS, Some("Module settings")) {
+            open = true;
         }
         let enabled = m.state.enabled;
-        if state_button(ui, c, &format!("{id}:t"), bx, by, bw, 28.0, enabled, 10.5) {
+        if ui.toggle(c, &format!("{id}:toggle"), x + w - 45.0, y + h - 28.0, enabled) {
             m.set_enabled(!enabled);
             mods.changed();
         }
         c.pop_alpha();
-        click
+        open
     }
 
     #[allow(clippy::too_many_arguments)]
     fn list_row(&mut self, ui: &mut Ui, c: &mut Canvas, mods: &mut Modules, mi: usize, x: f32, y: f32, w: f32, h: f32, index: usize) -> bool {
+        let art = self.art_for(mods.all[mi].state.id);
         let m = &mut mods.all[mi];
         let id = format!("menu:row:{}", m.state.id);
         let e = ease(clamp01(((ui.now - self.grid_at - 40.0 - index as f64 * 18.0) / 280.0) as f32));
@@ -875,20 +844,14 @@ impl Menu {
         let click = ui.clicked(c, &id, x, y, w - 96.0, h);
         let hv = ui.anim_on(&format!("{id}#h"), over, 14.0);
         let on = ui.anim_on(&format!("{id}#on"), m.state.enabled, 14.0);
-        c.round(x, y, w, h, 12.0, card_color(hv));
+        c.round(x, y, w, h, 12.0, theme::mix(theme::surface(), theme::panel_hover(), hv));
         c.outline(x, y, w, h, 12.0, 1.0, theme::mix(theme::hairline(), theme::border_hover(), hv));
-        c.round(x + 12.0, y + 12.0, 36.0, 36.0, 10.0, 0xFF050608);
+        c.round(x + 12.0, y + 12.0, 36.0, 36.0, 10.0, theme::panel_pressed());
         c.outline(x + 12.0, y + 12.0, 36.0, 36.0, 10.0, 1.0, theme::mix(theme::hairline(), theme::hairline_strong(), on));
-        let art = self.art_for(m.state.id);
         module_icon(c, art.as_ref(), &m.state, 17.0, x + 30.0, y + 30.0, theme::mix(theme::text_secondary(), theme::text_strong(), on));
         let tw = w - 160.0;
-        let is_new = NEW_MODS.contains(&m.state.id);
-        let name = c.ellipsize(font::SEMIBOLD, 13.0, &label(m.state.name), tw - if is_new { 40.0 } else { 0.0 });
+        let name = c.ellipsize(font::SEMIBOLD, 13.0, &label(m.state.name), tw);
         c.text(font::SEMIBOLD, 13.0, &name, x + 60.0, y + 12.0, theme::text_strong());
-        if is_new {
-            let name_w = c.text_width(font::SEMIBOLD, 13.0, &name);
-            new_badge(c, x + 66.0 + name_w, y + 13.0);
-        }
         let desc = c.ellipsize(font::REGULAR, 11.0, &label(m.state.description), tw);
         c.text(font::REGULAR, 11.0, &desc, x + 60.0, y + 31.0, theme::text_muted());
         let mut fav_changed = heart(ui, c, &format!("{id}:fav"), &mut m.state.favorite, x + w - 84.0, y + 18.0, true);
@@ -905,53 +868,38 @@ impl Menu {
         click && !fav_changed
     }
 
-    /// Category list on the left of the mods grid (Feather style): icon, name, count, a marker on the active one.
-    #[allow(clippy::too_many_arguments)]
-    fn categories(&mut self, ui: &mut Ui, c: &mut Canvas, mods: &mut Modules, x: f32, y: f32, w: f32, h: f32) -> Action {
-        c.text(font::SEMIBOLD, 10.0, "CATEGORIES", x + 6.0, y + 2.0, theme::text_muted());
-        let mut ry = y + 24.0;
-        let rh = 34.0;
-        for (i, name) in CHIPS.iter().enumerate() {
-            let n = mods.all.iter().filter(|m| !Self::hidden(m) && Self::in_chip(m, i)).count();
-            let id = format!("menu:cat:{i}");
-            let over = ui.hover(c, x, ry, w, rh);
-            if ui.clicked(c, &id, x, ry, w, rh) && self.chip != i {
+    /// Category tabs keep their labels on one row, with icons on wider windows.
+    fn filters(&mut self, ui: &mut Ui, c: &mut Canvas, x: f32, y: f32, w: f32) -> f32 {
+        let compact = w < CHIPS.len() as f32 * 106.0;
+        let (gap, h) = (if compact { 4.0 } else { 6.0 }, 39.0);
+        let cols = CHIPS.len();
+        let item_w = (w - (cols - 1) as f32 * gap) / cols as f32;
+        for (i, &name) in CHIPS.iter().enumerate() {
+            let bx = x + (i % cols) as f32 * (item_w + gap);
+            let by = y + (i / cols) as f32 * (h + gap);
+            let selected = self.chip == i;
+            let clicked = if compact {
+                ui.button(
+                    c,
+                    &format!("menu:cat:{i}"),
+                    bx,
+                    by,
+                    item_w,
+                    h,
+                    name,
+                    0,
+                    if selected { ui::BTN_PRIMARY } else { ui::BTN_GHOST },
+                )
+            } else {
+                nav_tab(ui, c, &format!("menu:cat:{i}"), bx, by, item_w, h, CHIP_ICONS[i], name, selected)
+            };
+            if clicked && !selected {
                 self.chip = i;
                 self.grid.reset();
-                self.page_at = ui.now;
                 self.grid_at = ui.now;
             }
-            let on = ui.anim_on(&format!("{id}#on"), self.chip == i, 16.0);
-            let hv = ui.anim_on(&format!("{id}#h"), over, 14.0);
-            c.round(x, ry, w, rh, 10.0, theme::mix(theme::alpha(theme::subtle_hover(), hv * 0.7), 0x16FFFFFF, on));
-            if on > 0.01 {
-                c.outline(x, ry, w, rh, 10.0, 1.0, theme::alpha(theme::hairline_strong(), on));
-                c.round(x - 5.0, ry + (rh - 18.0 * on) / 2.0, 3.0, 18.0 * on, 1.5, theme::alpha(theme::WHITE, on));
-            }
-            let fg = theme::mix(theme::mix(theme::text_secondary(), theme::text_strong(), hv), theme::text_strong(), on);
-            c.icon(CHIP_ICONS[i], 15.0, x + 22.0, ry + rh / 2.0, fg);
-            let lh = c.line_height(font::SEMIBOLD, 12.5);
-            c.text(font::SEMIBOLD, 12.5, name, x + 40.0, ry + (rh - lh) / 2.0, fg);
-            let count = n.to_string();
-            let nw = c.text_width(font::MEDIUM, 10.5, &count);
-            c.round(x + w - nw - 22.0, ry + (rh - 20.0) / 2.0, nw + 12.0, 20.0, 10.0, theme::mix(theme::subtle(), 0xFFF4F4F5, on));
-            let nh = c.line_height(font::MEDIUM, 10.5);
-            c.text(font::MEDIUM, 10.5, &count, x + w - nw - 16.0, ry + (rh - nh) / 2.0, theme::mix(theme::text_muted(), theme::solid_fg(), on));
-            ry += rh + 4.0;
         }
-        // Profiles fill the space between the categories and the footer.
-        let p_top = ry + 14.0;
-        let p_h = y + h - 30.0 - p_top;
-        if p_h > 70.0 {
-            self.profiles_list(ui, c, mods, x, p_top, w, p_h);
-        }
-        let visible = mods.all.iter().filter(|m| !Self::hidden(m)).count();
-        let active = mods.all.iter().filter(|m| !Self::hidden(m) && m.state.enabled).count();
-        let a = format!("{active} of {visible} enabled");
-        c.circle(x + 10.0, y + h - 12.0, 3.5, ON);
-        let ah = c.line_height(font::MEDIUM, 11.0);
-        c.text(font::MEDIUM, 11.0, &a, x + 20.0, y + h - 12.0 - ah / 2.0, theme::text_muted());
-        Action::None
+        y + CHIPS.len().div_ceil(cols) as f32 * (h + gap)
     }
 
     /// The colour artwork of a module, if it has one (Emotes: the masks, Markers: the pin).
@@ -987,9 +935,9 @@ impl Menu {
             let over = ui.hover(c, x, ry, w, rh);
             let hv = ui.anim_on(&format!("{id}#h"), over, 14.0);
             let on = ui.anim_on(&format!("{id}#on"), is_act, 16.0);
-            c.round(x, ry, w, rh, 9.0, theme::mix(theme::alpha(theme::subtle_hover(), hv * 0.7), 0x16FFFFFF, on));
+            c.round(x, ry, w, rh, 9.0, theme::mix(theme::alpha(theme::subtle_hover(), hv * 0.7), theme::panel_pressed(), on));
             if on > 0.01 {
-                c.round(x - 5.0, ry + (rh - 14.0 * on) / 2.0, 3.0, 14.0 * on, 1.5, theme::alpha(theme::WHITE, on));
+                c.round(x - 5.0, ry + (rh - 14.0 * on) / 2.0, 3.0, 14.0 * on, 1.5, theme::alpha(theme::accent(), on));
             }
             if self.profiles.renaming == Some(i) {
                 let done = self.profiles.rename_field.draw(ui, c, x + 8.0, ry + 2.0, w - 16.0, rh - 4.0, "Profile name", 12.0);
@@ -1065,12 +1013,12 @@ impl Menu {
         let ic = 36.0;
         let (ix, iy) = (div_x + 16.0, y + (hh - ic) / 2.0);
         if let Some(art) = self.art_for(id) {
-            c.round(ix, iy, ic, ic, 10.0, 0xFF050608);
+            c.round(ix, iy, ic, ic, 10.0, theme::panel());
             c.outline(ix, iy, ic, ic, 10.0, 1.0, if enabled { theme::hairline_strong() } else { theme::hairline() });
             let s = 24.0;
             c.image(&art, ix + (ic - s) / 2.0, iy + (ic - s) / 2.0, s, s, [0.0, 0.0, 1.0, 1.0], icon_tint.unwrap_or(0xFFFFFFFF));
         } else {
-            c.round(ix, iy, ic, ic, 10.0, 0xFF050608);
+            c.round(ix, iy, ic, ic, 10.0, theme::panel());
             c.outline(ix, iy, ic, ic, 10.0, 1.0, if enabled { theme::hairline_strong() } else { theme::hairline() });
             let ink = icon_tint.unwrap_or_else(|| if enabled { theme::text_strong() } else { theme::text_secondary() });
             c.icon(icon, 18.0, ix + ic / 2.0, iy + ic / 2.0, ink);
@@ -1141,7 +1089,7 @@ impl Menu {
     /// The live preview: the module drawn large over a game scene, inside its own card.
     #[allow(clippy::too_many_arguments)]
     fn stage(&mut self, ui: &mut Ui, c: &mut Canvas, mods: &mut Modules, mi: usize, x: f32, y: f32, w: f32, h: f32) {
-        c.round(x, y, w, h, 12.0, card_color(0.0));
+        c.round(x, y, w, h, 12.0, theme::surface());
         c.outline(x, y, w, h, 12.0, 1.0, theme::hairline());
         let inset = 6.0;
         let (ix, iy, iw, ih) = (x + inset, y + inset, w - inset * 2.0, h - inset * 2.0);
@@ -1173,7 +1121,7 @@ impl Menu {
             set_hud_scale(m, keep);
         } else if !m.behaviour.preview(&m.state, c, &sample, ui.now, ix, iy, iw, ih) {
             let cy = iy + ih / 2.0;
-            c.circle(ix + iw / 2.0, cy, 32.0, 0xFF050608);
+            c.circle(ix + iw / 2.0, cy, 32.0, theme::panel());
             c.outline(ix + iw / 2.0 - 32.0, cy - 32.0, 64.0, 64.0, 32.0, 1.0, if enabled { theme::hairline_strong() } else { theme::hairline() });
             c.icon(m.state.icon, 24.0, ix + iw / 2.0, cy, if enabled { theme::text_strong() } else { theme::text_secondary() });
         }
@@ -1182,15 +1130,15 @@ impl Menu {
         let tag = if enabled { "LIVE PREVIEW" } else { "PREVIEW  \u{b7}  OFF" };
         let tw = c.text_width(font::SEMIBOLD, 9.5, tag) + 18.0;
         c.round(ix + 10.0, iy + 10.0, tw, 20.0, 10.0, 0xB0000000);
-        c.outline(ix + 10.0, iy + 10.0, tw, 20.0, 10.0, 1.0, theme::hairline());
+        c.outline(ix + 10.0, iy + 10.0, tw, 20.0, 10.0, 1.0, 0x29FFFFFF);
         let lh = c.line_height(font::SEMIBOLD, 9.5);
-        c.text(font::SEMIBOLD, 9.5, tag, ix + 19.0, iy + 10.0 + (20.0 - lh) / 2.0, theme::text_secondary());
+        c.text(font::SEMIBOLD, 9.5, tag, ix + 19.0, iy + 10.0 + (20.0 - lh) / 2.0, theme::WHITE);
     }
 
     /// What the module does, then its options in foldable sections (like a game client's module screen).
     #[allow(clippy::too_many_arguments)]
     fn settings_panel(&mut self, ui: &mut Ui, c: &mut Canvas, mods: &mut Modules, cfg: &mut UiConfig, mi: usize, x: f32, y: f32, w: f32, h: f32) {
-        c.round(x, y, w, h, 12.0, card_color(0.0));
+        c.round(x, y, w, h, 12.0, theme::surface());
         c.outline(x, y, w, h, 12.0, 1.0, theme::hairline());
         let pad = 18.0;
         let desc = label(mods.all[mi].state.description);
@@ -1248,7 +1196,7 @@ impl Menu {
         let over = ui.hover(c, x + 6.0, y, w - 12.0, hh);
         let hv = ui.anim_on(&format!("{id}#h"), over, 14.0);
         if hv > 0.01 {
-            c.round(x + 6.0, y + 1.0, w - 12.0, hh - 2.0, 8.0, theme::alpha(0xFFFFFFFF, 0.04 * hv));
+            c.round(x + 6.0, y + 1.0, w - 12.0, hh - 2.0, 8.0, theme::alpha(theme::text_strong(), 0.04 * hv));
         }
         let rot = ui.anim_on(&format!("{id}#o"), open, 14.0);
         c.icon(
@@ -1350,28 +1298,31 @@ impl Menu {
         self.s_next.set_key(cfg.music_next_key);
         self.s_prev.set_key(cfg.music_prev_key);
 
-        let wide = w >= 760.0;
+        let wide = w >= 760.0 && h >= 370.0;
         let side_w = if wide { 320.0f32.min(w * 0.36) } else { 0.0 };
         let lw = if wide { w - side_w - 20.0 } else { w };
         let off = self.prefs.begin(ui, c, x, y, lw + 8.0, h);
         let mut ry = y - off;
         let cw = lw - 6.0;
-        ry = self.group(ui, c, "general", x, ry, cw, theme::I_SLIDERS, "General", "How Native looks and talks to you", Group::General);
-        let screens = super::servers_view::tr("native.settings.screens", "Screens");
-        card_frame(ui, c, "menu:pref:screens", x, ry, cw, 252.0);
-        card_head(c, x, ry, cw, theme::I_LAYOUT, &screens, "");
-        super::onboarding::screen_choices(ui, c, cfg, [x + 14.0, ry + 49.0, cw - 28.0, 38.0], None, "settings");
-        let setup = super::servers_view::tr("native.settings.replaySetup", "Replay setup");
-        if ui.button(c, "menu:pref:setup", x + 14.0, ry + 209.0, 134.0, 30.0, &setup, 0, ui::BTN_GHOST) {
-            action = Action::OpenOnboarding;
-        }
-        ry += 268.0;
         let appearance = super::servers_view::tr("native.settings.appearance", "Appearance");
-        let ah = self.appearance.height();
+        let ah = self.appearance.height(cw);
         card_frame(ui, c, "menu:pref:appearance", x, ry, cw, ah);
-        card_head(c, x, ry, cw, theme::I_PALETTE, &appearance, "");
-        self.appearance.draw(ui, c, cfg, [x + 14.0, ry + 54.0, cw - 28.0]);
-        ry += ah + 16.0;
+        card_head(c, x, ry, cw, theme::I_PALETTE, &appearance, "Theme colors sync with the launcher.");
+        self.appearance.draw(ui, c, cfg, [x + 18.0, ry + 62.0, cw - 36.0]);
+        ry += ah + 12.0;
+
+        let screens = super::servers_view::tr("native.settings.screens", "Screens");
+        let sh = 62.0 + super::onboarding::screen_choices_height() + 18.0;
+        card_frame(ui, c, "menu:pref:card:screens", x, ry, cw, sh);
+        card_head(c, x, ry, (cw - 240.0).max(160.0), theme::I_LAYOUT, &screens, "Native's screens or Minecraft's own, one by one");
+        let mut sc_changed = super::onboarding::screen_choices_shortcuts(ui, c, "menu:pref:screens", cfg, x + cw - 18.0, ry + 16.0);
+        sc_changed |= super::onboarding::screen_choices_rows(ui, c, "menu:pref:screens", cfg, x + 18.0, ry + 62.0, cw - 36.0);
+        if sc_changed {
+            cfg.save();
+        }
+        ry += sh + 16.0;
+
+        ry = self.group(ui, c, "general", x, ry, cw, theme::I_SLIDERS, "General", "How Native looks and talks to you", Group::General);
         let name_style = super::servers_view::tr("native.plus.nameStyle", "Native+ name style");
         let nh = self.name_style.prepare();
         card_frame(ui, c, "menu:pref:name-style", x, ry, cw, nh);
@@ -1388,15 +1339,11 @@ impl Menu {
             ry = self.profile_card(ui, c, mods, who, x, ry, cw) + 16.0;
             ry = self.about_card(ui, c, x, ry, cw) + 16.0;
         }
-        c.text(
-            font::REGULAR,
-            11.0,
-            "Saved automatically to config/native-ui.json and config/native-modules.json.",
-            x + 4.0,
-            ry,
-            theme::text_muted(),
-        );
-        ry += 28.0;
+        let guide = super::servers_view::tr("native.settings.replaySetup", "Replay the guide");
+        if ui.button(c, "menu:pref:guide", x, ry, cw.min(186.0), 35.0, &guide, theme::I_PALETTE, ui::BTN_GLASS) {
+            action = Action::OpenOnboarding;
+        }
+        ry += 46.0;
         self.prefs.end(ui, c, ry + off - y);
 
         if wide {
@@ -1546,10 +1493,11 @@ impl Menu {
             1.0,
             if armed { 0x4DEF4444 } else { theme::mix(theme::hairline(), theme::hairline_strong(), hv) },
         );
+        let danger_fg = theme::readable_text(theme::DANGER, theme::surface());
         let fg = if armed {
-            0xFFFCA5A5
+            danger_fg
         } else if danger {
-            theme::mix(theme::text_secondary(), 0xFFFCA5A5, hv)
+            theme::mix(theme::text_secondary(), danger_fg, hv)
         } else {
             theme::text_strong()
         };
@@ -1568,11 +1516,11 @@ impl Menu {
     fn profile_card(&mut self, ui: &mut Ui, c: &mut Canvas, mods: &Modules, who: Option<&str>, x: f32, y: f32, w: f32) -> f32 {
         let h = 196.0;
         card_frame(ui, c, "menu:pref:card:me", x, y, w, h);
-        glow(c, x, y, w, 90.0, 16.0, 0x10FFFFFF);
+        glow(c, x, y, w, 90.0, 16.0, theme::alpha(theme::text_strong(), 0.06));
         let name = who.unwrap_or("Player");
         let av = 56.0;
         avatar(c, name, x + 18.0, y + 18.0, av, 12.0);
-        c.circle(x + 18.0 + av - 4.0, y + 18.0 + av - 4.0, 7.0, 0xFF05060A);
+        c.circle(x + 18.0 + av - 4.0, y + 18.0 + av - 4.0, 7.0, theme::surface());
         c.circle(x + 18.0 + av - 4.0, y + 18.0 + av - 4.0, 5.0, theme::ONLINE);
         let tx = x + 18.0 + av + 14.0;
         let n = c.ellipsize(font::SEMIBOLD, 16.0, name, w - (tx - x) - 16.0);
@@ -1580,10 +1528,11 @@ impl Menu {
         let status = c.ellipsize(font::REGULAR, 11.0, "Native Client \u{b7} Rust Edition", w - (tx - x) - 16.0);
         c.text(font::REGULAR, 11.0, &status, tx, y + 48.0, theme::text_muted());
         let on = mods.all.iter().filter(|m| m.state.enabled).count();
+        let owned = super::wardrobe::owned_total(&super::wardrobe::snapshot());
         let sy = y + 92.0;
         let sw = (w - 36.0 - 10.0) / 2.0;
         stat(c, x + 18.0, sy, sw, &on.to_string(), &format!("of {} mods on", mods.all.len()));
-        stat(c, x + 18.0 + sw + 10.0, sy, sw, "\u{2014}", "cosmetics owned");
+        stat(c, x + 18.0 + sw + 10.0, sy, sw, &owned.to_string(), "cosmetics owned");
         let by = y + h - 18.0 - 34.0;
         if ui.button(c, "menu:pref:locker", x + 18.0, by, w - 36.0, 34.0, "Open locker", theme::I_SHIRT, ui::BTN_PRIMARY) {
             self.set_tab(TAB_COSMETICS, ui.now);
@@ -1595,9 +1544,7 @@ impl Menu {
         let h = 112.0;
         card_frame(ui, c, "menu:pref:card:about", x, y, w, h);
         let lg = 34.0;
-        if let Some(logo) = self.logo.clone() {
-            c.image(&logo, x + 18.0, y + 16.0, lg, lg, [0.0, 0.0, 1.0, 1.0], 0xFFFFFFFF);
-        }
+        c.icon(icons::for_module("watermark", u32::MAX), lg, x + 18.0 + lg / 2.0, y + 16.0 + lg / 2.0, theme::text_strong());
         c.text(font::SEMIBOLD, 14.0, "Native Client", x + 18.0 + lg + 12.0, y + 17.0, theme::text_strong());
         c.text(font::REGULAR, 11.0, "Rust Edition  \u{b7}  Minecraft 26.3", x + 18.0 + lg + 12.0, y + 36.0, theme::text_muted());
         c.fill(x + 18.0, y + 64.0, w - 36.0, 1.0, theme::hairline());
@@ -1690,16 +1637,12 @@ pub fn glow(c: &mut Canvas, x: f32, y: f32, w: f32, gh: f32, r: f32, top: u32) {
 
 pub fn panel(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
     c.shadow(x, y + 4.0, w, h, 16.0, 24.0, 0x88000000);
-    c.round(x, y, w, h, 16.0, theme::surface_or(PANEL_BG));
+    c.round(x, y, w, h, 16.0, theme::panel());
     c.outline(x, y, w, h, 16.0, 1.0, theme::hairline_strong());
 }
 
 fn card_color(hover: f32) -> u32 {
-    if theme::customized() {
-        theme::mix(theme::panel(), theme::panel_hover(), hover)
-    } else {
-        theme::mix(CARD, CARD_HOVER, hover)
-    }
+    theme::mix(theme::surface(), theme::panel_hover(), hover)
 }
 
 pub fn header(c: &mut Canvas, title: &str, x: f32, y: f32, h: f32) -> f32 {
@@ -1708,19 +1651,17 @@ pub fn header(c: &mut Canvas, title: &str, x: f32, y: f32, h: f32) -> f32 {
     x + 20.0 + c.text_width(font::SEMIBOLD, 18.0, title)
 }
 
-/// Square icon tile with an active marker; the label shows up as a tooltip.
-#[allow(clippy::too_many_arguments)]
 /// The small red NEW pill of a mod added in this version.
 fn new_badge(c: &mut Canvas, x: f32, y: f32) {
     let tw = c.text_width(font::BOLD, 8.5, "NEW");
     c.round(x, y, tw + 10.0, 15.0, 7.5, theme::alpha(NEW_RED, 0.18));
     c.outline(x, y, tw + 10.0, 15.0, 7.5, 1.0, theme::alpha(NEW_RED, 0.55));
     let lh = c.line_height(font::BOLD, 8.5);
-    c.text(font::BOLD, 8.5, "NEW", x + 5.0, y + (15.0 - lh) / 2.0, 0xFFFCA5A5);
+    c.text(font::BOLD, 8.5, "NEW", x + 5.0, y + (15.0 - lh) / 2.0, theme::readable_text(NEW_RED, theme::surface()));
 }
 
 /// A module's icon: its colour artwork when it has one, else its glyph.
-fn module_icon(c: &mut Canvas, art: Option<&Arc<Image>>, module: &super::module::ModuleState, size: f32, cx: f32, cy: f32, color: u32) {
+pub(super) fn module_icon(c: &mut Canvas, art: Option<&Arc<Image>>, module: &super::module::ModuleState, size: f32, cx: f32, cy: f32, color: u32) {
     let tint = module.icon_tint();
     match art {
         Some(img) => {
@@ -1731,37 +1672,65 @@ fn module_icon(c: &mut Canvas, art: Option<&Arc<Image>>, module: &super::module:
     }
 }
 
-fn rail_tile_sized(ui: &mut Ui, c: &mut Canvas, id: &str, [x, y, w, h]: [f32; 4], icon: u32, label: &str, on: bool) -> bool {
-    let over = ui.hover(c, x, y, w, h);
-    let click = ui.clicked(c, id, x, y, w, h);
-    let hv = ui.anim_on(&format!("{id}#h"), over, 14.0);
-    let sel = ui.anim_on(&format!("{id}#on"), on, 16.0);
-    c.round(x, y, w, h, 9.0, theme::mix(theme::alpha(theme::subtle_hover(), hv * 0.85), theme::subtle_hover(), sel));
-    if sel > 0.01 {
-        c.outline(x, y, w, h, 9.0, 1.0, theme::alpha(theme::hairline_strong(), sel));
-        let bh = 18.0 * sel;
-        c.round(x - 5.0, y + (h - bh) / 2.0, 3.0, bh, 1.5, theme::alpha(theme::text_strong(), sel));
+#[allow(clippy::too_many_arguments)]
+fn compact_tab(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, h: f32, icon: u32, label: &str, active: bool) -> bool {
+    let hover = ui.hover(c, x, y, w, h);
+    if hover || active {
+        c.round(x, y, w, h, 8.0, if active { theme::panel_pressed() } else { theme::panel_hover() });
     }
-    let fg = theme::mix(theme::mix(theme::text_muted(), theme::text_secondary(), hv), theme::text_strong(), sel);
-    c.icon(icon, (24.0 * h / RAIL).max(12.0), x + h / 2.0, y + h / 2.0, fg);
-    if w > h {
-        let line = c.line_height(font::SEMIBOLD, 12.0);
-        let label = c.ellipsize(font::SEMIBOLD, 12.0, label, w - h - 10.0);
-        c.text(font::SEMIBOLD, 12.0, &label, x + h, y + (h - line) / 2.0, fg);
-    } else if over {
-        ui.tip(label);
+    if active {
+        c.round(x + 7.0, y + h - 3.0, w - 14.0, 3.0, 1.5, theme::accent());
     }
-    click
+    let fg = if active || hover { theme::text_strong() } else { theme::mix(theme::page_text(), theme::page(), 0.28) };
+    c.icon(icon, 17.0, x + w / 2.0, y + 15.0, fg);
+    let text = c.ellipsize(font::SEMIBOLD, 10.5, label, (w - 6.0).max(0.0));
+    let tw = c.text_width(font::SEMIBOLD, 10.5, &text);
+    c.text(font::SEMIBOLD, 10.5, &text, x + (w - tw) / 2.0, y + 29.0, fg);
+    ui.clicked(c, id, x, y, w, h)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pill_icon(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, s: f32, icon: u32, on: bool) -> bool {
+fn nav_tab(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, h: f32, icon: u32, label: &str, active: bool) -> bool {
+    let hover = ui.hover(c, x, y, w, h);
+    if hover || active {
+        c.round(x, y, w, h, 8.0, if active { theme::panel_pressed() } else { theme::panel_hover() });
+    }
+    if active {
+        c.round(x + 10.0, y + h - 3.0, w - 20.0, 3.0, 1.5, theme::accent());
+    }
+    let (size, icon_size, gap) = (14.0, 19.0, 9.0);
+    let text = c.ellipsize(font::SEMIBOLD, size, label, (w - icon_size - gap - 14.0).max(0.0));
+    let width = c.text_width(font::SEMIBOLD, size, &text);
+    let tx = x + (w - width - icon_size - gap) / 2.0;
+    let fg = if active || hover { theme::text_strong() } else { theme::mix(theme::page_text(), theme::page(), 0.28) };
+    c.icon(icon, icon_size, tx + icon_size / 2.0, y + h / 2.0, fg);
+    let lh = c.line_height(font::SEMIBOLD, size);
+    c.text(font::SEMIBOLD, size, &text, tx + icon_size + gap, y + (h - lh) / 2.0, fg);
+    if hover && text != label {
+        ui.tip(label);
+    }
+    ui.clicked(c, id, x, y, w, h)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pill_icon(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, s: f32, icon: u32, on: bool, tip: Option<&str>) -> bool {
     let over = ui.hover(c, x, y, s, s);
     let click = ui.clicked(c, id, x, y, s, s);
+    if over
+        && let Some(tip) = tip
+    {
+        ui.tip(tip);
+    }
     let hv = ui.anim_on(&format!("{id}#h"), over, 14.0);
     let sel = ui.anim_on(&format!("{id}#on"), on, 16.0);
-    c.round(x, y, s, s, 9.0, theme::mix(theme::alpha(theme::subtle_hover(), hv), 0xFFF4F4F5, sel));
-    c.icon(icon, 14.0, x + s / 2.0, y + s / 2.0, theme::mix(theme::mix(theme::text_muted(), theme::text_strong(), hv), theme::solid_fg(), sel));
+    c.round(x, y, s, s, 9.0, theme::mix(theme::mix(theme::surface(), theme::panel_hover(), hv), theme::accent(), sel));
+    c.icon(
+        icon,
+        19.0,
+        x + s / 2.0,
+        y + s / 2.0,
+        theme::mix(theme::mix(theme::text_muted(), theme::text_strong(), hv), theme::solid_fg(), sel),
+    );
     click
 }
 
@@ -1779,7 +1748,7 @@ fn heart(ui: &mut Ui, c: &mut Canvas, id: &str, favorite: &mut bool, x: f32, y: 
     if v > 0.01 {
         c.round(x, y, s, s, s / 2.0, theme::alpha(theme::subtle_hover(), hv * v));
         let col = theme::alpha(theme::mix(theme::mix(theme::text_muted(), theme::text_strong(), hv), theme::text_strong(), fav), v);
-        // Pinned: a solid white heart (the icon font only has outlines, so stack shrinking copies to fill it).
+        // Pinned: a solid heart (the icon font only has outlines, so stack shrinking copies to fill it).
         if fav > 0.01 {
             let fill = theme::alpha(theme::text_strong(), fav * v);
             let mut fs = 11.5;
@@ -1793,7 +1762,7 @@ fn heart(ui: &mut Ui, c: &mut Canvas, id: &str, favorite: &mut bool, x: f32, y: 
     click || (over && ui.pressed)
 }
 
-/// The wide ENABLED / DISABLED bar of a Feather card. True when clicked.
+/// The wide ENABLED / DISABLED bar of a module page. True when clicked.
 #[allow(clippy::too_many_arguments)]
 fn state_button(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, h: f32, enabled: bool, fs: f32) -> bool {
     let over = ui.hover(c, x, y, w, h);
@@ -1801,12 +1770,13 @@ fn state_button(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, h
     let hv = ui.anim_on(&format!("{id}#h"), over, 16.0);
     let on = ui.anim_on(&format!("{id}#on"), enabled, 14.0);
     let tint = theme::mix(OFF, ON, on);
-    c.round(x, y, w, h, 8.0, theme::alpha(tint, 0.16 + 0.1 * hv));
-    c.outline(x, y, w, h, 8.0, 1.0, theme::alpha(tint, 0.35 + 0.25 * hv));
+    let background = theme::mix(theme::page(), tint, 0.16 + 0.10 * hv);
+    c.round(x, y, w, h, 8.0, background);
+    c.outline(x, y, w, h, 8.0, 1.0, theme::mix(background, tint, 0.48 + 0.20 * hv));
     let t = if enabled { "ENABLED" } else { "DISABLED" };
     let tw = c.text_width(font::BOLD, fs, t);
     let lh = c.line_height(font::BOLD, fs);
-    c.text(font::BOLD, fs, t, x + (w - tw) / 2.0, y + (h - lh) / 2.0, theme::mix(0xFFFCA5A5, 0xFF86EFAC, on));
+    c.text(font::BOLD, fs, t, x + (w - tw) / 2.0, y + (h - lh) / 2.0, theme::on_color(background));
     if over {
         ui.cursor_hand = true;
     }
@@ -1817,7 +1787,7 @@ fn card_frame(ui: &mut Ui, c: &mut Canvas, id: &str, x: f32, y: f32, w: f32, h: 
     let over = ui.hover(c, x, y, w, h);
     let hv = ui.anim_on(id, over, 10.0);
     c.round(x, y, w, h, 16.0, card_color(hv));
-    glow(c, x, y, w, h.min(70.0), 16.0, 0x0AFFFFFF);
+    glow(c, x, y, w, h.min(70.0), 16.0, theme::alpha(theme::text_strong(), 0.04));
     c.outline(x, y, w, h, 16.0, 1.0, theme::mix(theme::hairline(), theme::hairline_strong(), hv));
 }
 

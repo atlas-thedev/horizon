@@ -783,7 +783,7 @@ impl ServersView {
             let count = movable.zip(index);
             let play_w = if count.is_some() { ICON * 0.6 } else { ICON };
             let over_play = ui.hover(c, ix, iy, play_w, ICON);
-            c.icon(theme::I_PLAY, 20.0, ix + play_w / 2.0, iy + ICON / 2.0, if over_play { theme::text_strong() } else { theme::text_secondary() });
+            c.icon(theme::I_PLAY, 20.0, ix + play_w / 2.0, iy + ICON / 2.0, if over_play { theme::WHITE } else { 0xFFE4E4E7 });
             if ui.clicked(c, &format!("{id}:play"), ix, iy, play_w, ICON) {
                 act = Some(TitleAct::Join(address.to_owned()));
             }
@@ -791,7 +791,7 @@ impl ServersView {
                 let (ax, aw) = (ix + play_w, ICON - play_w);
                 if i > 0 {
                     let o = ui.hover(c, ax, iy, aw, ICON / 2.0);
-                    c.icon(theme::I_CHEVRON_UP, 16.0, ax + aw / 2.0, iy + ICON * 0.27, if o { theme::text_strong() } else { theme::text_secondary() });
+                    c.icon(theme::I_CHEVRON_UP, 16.0, ax + aw / 2.0, iy + ICON * 0.27, if o { theme::WHITE } else { 0xFFE4E4E7 });
                     if ui.clicked(c, &format!("{id}:up"), ax, iy, aw, ICON / 2.0) {
                         self.selected = Some(address.to_owned());
                         act = Some(TitleAct::ServerMove { index: i, up: true });
@@ -799,7 +799,7 @@ impl ServersView {
                 }
                 if i + 1 < count {
                     let o = ui.hover(c, ax, iy + ICON / 2.0, aw, ICON / 2.0);
-                    c.icon(theme::I_CHEVRON_DOWN, 16.0, ax + aw / 2.0, iy + ICON * 0.73, if o { theme::text_strong() } else { theme::text_secondary() });
+                    c.icon(theme::I_CHEVRON_DOWN, 16.0, ax + aw / 2.0, iy + ICON * 0.73, if o { theme::WHITE } else { 0xFFE4E4E7 });
                     if ui.clicked(c, &format!("{id}:down"), ax, iy + ICON / 2.0, aw, ICON / 2.0) {
                         self.selected = Some(address.to_owned());
                         act = Some(TitleAct::ServerMove { index: i, up: false });
@@ -818,13 +818,13 @@ impl ServersView {
             Status::Pinging => {
                 for i in 0..3 {
                     let t = ((ui.now / 160.0) - f64::from(i) * 0.9).sin() as f32 * 0.5 + 0.5;
-                    c.circle(right - 4.0 - (2 - i) as f32 * 7.0, y + 8.0, 2.2, theme::alpha(0xFFFFFFFF, 0.25 + 0.5 * t));
+                    c.circle(right - 4.0 - (2 - i) as f32 * 7.0, y + 8.0, 2.2, theme::alpha(theme::text_strong(), 0.25 + 0.5 * t));
                 }
                 22.0
             }
             Status::Failed => {
                 bars(c, right - 18.0, y + 14.0, None);
-                c.icon(theme::I_X, 11.0, right - 9.0, y + 8.0, 0xFFF87171);
+                c.icon(theme::I_X, 11.0, right - 9.0, y + 8.0, theme::readable_text(theme::DANGER, theme::surface()));
                 if over_bars {
                     ui.tip(&tr("multiplayer.status.cannot_connect", "Can't connect to server"));
                 }
@@ -834,7 +834,7 @@ impl ServersView {
                 bars(c, right - 18.0, y + 14.0, None);
                 let v = c.ellipsize(font::MEDIUM, 12.0, version, 160.0);
                 let vw = c.text_width(font::MEDIUM, 12.0, &v);
-                c.text(font::MEDIUM, 12.0, &v, right - 26.0 - vw, y + 1.0, 0xFFF87171);
+                c.text(font::MEDIUM, 12.0, &v, right - 26.0 - vw, y + 1.0, theme::readable_text(theme::DANGER, theme::surface()));
                 if over_bars {
                     ui.tip(&tr("multiplayer.status.incompatible", "Incompatible version!"));
                 }
