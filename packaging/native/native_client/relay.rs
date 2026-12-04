@@ -526,6 +526,10 @@ pub fn refresh_party() {
     });
 }
 
+fn set_note(text: &str, is_error: bool) {
+    lock().note = Some((text.to_owned(), is_error, Instant::now()));
+}
+
 pub fn party_create() {
     spawn(|| match post("/v1/party/create", &json!({})) {
         Ok(res) => {
@@ -533,7 +537,7 @@ pub fn party_create() {
             s.party = res.get("party").and_then(parse_party);
             s.note = Some(("Party created.".to_owned(), false, Instant::now()));
         }
-        Err(e) => set_note(&error_text(e), true),
+        Err(e) => set_note(&error_text(&e, "Could not create party."), true),
     });
 }
 
@@ -547,7 +551,7 @@ pub fn party_invite(target_id: &str) {
             }
             s.note = Some(("Party invite sent.".to_owned(), false, Instant::now()));
         }
-        Err(e) => set_note(&error_text(e), true),
+        Err(e) => set_note(&error_text(&e, "Could not send invite."), true),
     });
 }
 
@@ -560,7 +564,7 @@ pub fn party_accept(party_id: &str) {
             s.party_invites.retain(|i| i.party_id != pid);
             s.note = Some(("Joined party.".to_owned(), false, Instant::now()));
         }
-        Err(e) => set_note(&error_text(e), true),
+        Err(e) => set_note(&error_text(&e, "Could not join party."), true),
     });
 }
 
@@ -579,7 +583,7 @@ pub fn party_leave() {
             s.party = None;
             s.note = Some(("Left party.".to_owned(), false, Instant::now()));
         }
-        Err(e) => set_note(&error_text(e), true),
+        Err(e) => set_note(&error_text(&e, "Could not leave party."), true),
     });
 }
 
@@ -594,7 +598,7 @@ pub fn party_warp(address: Option<String>) {
                 let n = int_of(&res, "warped");
                 set_note(&format!("Warped {n} party member{}.", if n == 1 { "" } else { "s" }), false);
             }
-            Err(e) => set_note(&error_text(e), true),
+            Err(e) => set_note(&error_text(&e, "Could not warp party."), true),
         }
     });
 }
@@ -2071,7 +2075,9 @@ fn handle(kind: &str, p: &Value) {
                     conv_key: None,
                     title: format!("{from_name} invited you to a party"),
                     body: "Open Relay to accept or decline".to_owned(),
+                    avatar_name: from_name,
                     skin: None,
+                    at: now_ms(),
                 });
             }
         }
@@ -2084,7 +2090,9 @@ fn handle(kind: &str, p: &Value) {
                     conv_key: None,
                     title: format!("Party Warp from {from_name}"),
                     body: format!("Connecting to {address}"),
+                    avatar_name: from_name,
                     skin: None,
+                    at: now_ms(),
                 });
             }
         }

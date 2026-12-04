@@ -348,7 +348,8 @@ impl Screenshots {
     }
 
     fn viewer(&mut self, ui: &mut Ui, c: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
-        if let Some((url, msg)) = self.shared.lock().unwrap_or_else(|e| e.into_inner()).share_done.take() {
+        let share_done = self.shared.lock().unwrap_or_else(|e| e.into_inner()).share_done.take();
+        if let Some((url, msg)) = share_done {
             self.sharing = false;
             if let Some(link) = url {
                 ui.clip_out = Some(link);
