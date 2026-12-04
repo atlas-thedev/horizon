@@ -580,6 +580,7 @@ _TOGGLE_NEW_2 = (
     '            }\n'
 )
 _TOGGLE_SCREEN_OLD = (
+    '        self.was_playing = playing;\n'
     '        let options = [\n'
     '            self.settings.toggle_crouch,\n'
     '            self.settings.toggle_sprint,\n'
@@ -588,6 +589,7 @@ _TOGGLE_SCREEN_OLD = (
     '        ];\n'
 )
 _TOGGLE_SCREEN_NEW = (
+    '        self.was_playing = playing;\n'
     '        let native = horizon_client::native_ui::tweaks::get();\n'
     '        let options = [\n'
     '            self.settings.toggle_crouch || native.toggle_sneak,\n'
