@@ -635,7 +635,7 @@ impl EmotesView {
         });
         if let Some(pose) = native_emotes::preview_pose(&it.hash, elapsed) {
             preview3d::fit_emote(&it.hash, slim);
-            preview3d::draw_wheel(c, skin, slim, pose, [x, y, w, h]);
+            preview3d::draw_wheel(c, skin, slim, pose, [x, y, w, h], native_emotes::preview_props(&it.hash, elapsed));
             return;
         }
         match poster_url(&it.raw, &net::api()).map(|u| net::image(&u, 512 * 1024)) {
