@@ -17,7 +17,6 @@ use super::Game;
 use horizon_client::mobs::Mob;
 use horizon_cosmetics::{Animation, Axis, Bone, Face, Item, Motion, Part, Slot, Texture};
 use std::collections::HashMap;
-use std::io::Read;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -30,7 +29,7 @@ const MAX_CUBES: usize = 2048;
 const MAX_DEPTH: usize = 8;
 const MAX_ANIMS: usize = 8;
 /// A model or texture that failed is asked for again after this long.
-const RETRY: Duration = Duration::from_secs(120);
+const RETRY: Duration = Duration::from_secs(8);
 /// Bigger than this (the atlas's Native area, `AREA`) and a texture is scaled down to fit (the faces' UVs are
 /// fractions of the texture, so they still fit).
 const SLOT: u32 = AREA;
@@ -665,101 +664,77 @@ fn library() -> std::sync::MutexGuard<'static, HashMap<(String, String, u8), Sta
         .unwrap_or_else(|e| e.into_inner())
 }
 
-/// The launcher's texture cache (`textureCache` in `.native/launcher.json`). The launcher downloads every store
-/// cosmetic in the background, so a cosmetic is usually there before the game first needs it.
-fn launcher_cache() -> Option<std::path::PathBuf> {
-    static DIR: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let game = std::env::var_os("NATIVE_GAME_DIR").map(std::path::PathBuf::from).or_else(|| std::env::current_dir().ok())?;
-        let info = [game.join(".native/launcher.json"), game.join(".noctra/launcher.json")]
-            .into_iter()
-            .find_map(|p| std::fs::metadata(&p).ok().filter(|m| m.len() < 16384).and_then(|_| std::fs::read(p).ok()))
-            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-        info.and_then(|v| v["textureCache"].as_str().map(std::path::PathBuf::from))
-            .filter(|p| p.is_absolute())
-            .or_else(|| Some(game.join(".native/textures")))
-    })
-    .clone()
-}
-
-/// One connection pool for every cosmetic file: after the first, a download skips the TLS handshake.
-fn cosmetic_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(8))
-            .timeout_read(Duration::from_secs(20))
-            .user_agent("NativeClient (Rust engine)")
-            .build()
-    })
-}
-
-/// A file by hash: the disk cache in the game folder first, then the launcher's, else Native.
+/// Read the launcher's content-addressed cache before requesting the CDN.
 fn fetch(base: &str, hash: &str, limit: u64) -> Option<Vec<u8>> {
-    let cache = std::env::current_dir().ok()?.join("assets/native").join(hash);
-    if let Ok(bytes) = std::fs::read(&cache)
-        && !bytes.is_empty()
-    {
-        return Some(bytes);
-    }
-    if hash.len() == 64
-        && let Some(dir) = launcher_cache()
-        && let Ok(bytes) = std::fs::read(dir.join(format!("{hash}.png")))
-        && bytes.len() as u64 <= limit
-        && {
-            use sha2::Digest;
-            format!("{:x}", sha2::Sha256::digest(&bytes)) == hash
-        }
-    {
-        let _ = std::fs::create_dir_all(cache.parent()?);
-        let _ = std::fs::write(&cache, &bytes);
-        return Some(bytes);
-    }
-    // ".png" on Native's texture address: Cloudflare keeps those (the bare hash went to the API every time)
-    let url = if base.ends_with("/csl/textures/") { format!("{base}{hash}.png") } else { format!("{base}{hash}") };
-    let response = cosmetic_agent().get(&url).call().ok()?;
-    let mut body = Vec::new();
-    response.into_reader().take(limit + 1).read_to_end(&mut body).ok()?;
-    if body.len() as u64 > limit {
-        return None;
-    }
-    let _ = std::fs::create_dir_all(cache.parent()?);
-    let _ = std::fs::write(&cache, &body);
-    share(hash, &body);
-    Some(body)
-}
-
-/// Saves a downloaded file in the launcher's cache too (`<hash>.png`, the name the launcher, the Java mod and
-/// this engine all read), so nobody downloads it again. Only bytes that match their hash; never overwrites.
-fn share(hash: &str, bytes: &[u8]) {
-    use sha2::Digest;
-    if hash.len() != 64 || format!("{:x}", sha2::Sha256::digest(bytes)) != hash {
-        return;
-    }
-    let Some(dir) = launcher_cache() else { return };
-    let file = dir.join(format!("{hash}.png"));
-    if file.is_file() || std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    // a name of its own: the launcher and other games may be writing the same file right now
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let tmp = dir.join(format!("{hash}.png.{}.{nanos}.tmp", std::process::id()));
-    if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &file).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
+    let url = format!("{base}{hash}");
+    let from_disk = || {
+        // Older engines kept a separate copy before sharing the launcher cache.
+        let path = std::env::current_dir().ok()?.join("assets/native").join(hash);
+        if std::fs::metadata(&path).ok()?.len() > limit { return None; }
+        let bytes = std::fs::read(path).ok()?;
+        use sha2::{Digest, Sha256};
+        (format!("{:x}", Sha256::digest(&bytes)) == hash).then_some(bytes)
+    };
+    from_disk().or_else(|| super::native_client::net::texture_bytes(&url, limit))
 }
 
 fn load(base: &str, cosmetic: &horizon_client::native_skins::CosmeticRef) -> Option<Native> {
-    let model = Model::parse(&fetch(base, &cosmetic.model, MAX_MODEL_BYTES)?)
-        .inspect_err(|e| log::warn!("Native: cosmetic {} is not a model: {e}", cosmetic.id))
-        .ok()?;
-    let png = fetch(base, &cosmetic.texture, MAX_TEXTURE_BYTES)?;
-    let (w, h, rgba) = horizon_client::hud::decode_bytes(&png).ok()?;
-    Some(model.items(&cosmetic.id, cosmetic.side, &fit_slot(w, h, &rgba)))
+    // The texture and model hashes are known together, so both files can travel in parallel.
+    let (model, png) = std::thread::scope(|scope| {
+        let texture = scope.spawn(|| fetch(base, &cosmetic.texture, MAX_TEXTURE_BYTES));
+        let model = load_model(base, &cosmetic.model);
+        (model, texture.join().ok().flatten())
+    });
+    let (w, h, rgba) = horizon_client::hud::decode_bytes(&png?).ok()?;
+    // The atlas must distinguish differently dyed copies of the same item on two players.
+    let id = format!("{}:{}:{}:{}", cosmetic.id, cosmetic.model, cosmetic.texture, cosmetic.side);
+    Some(model?.items(&id, cosmetic.side, &fit_slot(w, h, &rgba)))
 }
 
-/// The cosmetic once its files are loaded; the first ask starts the download.
+/// Starts cold loads ahead of drawing and shares the decoded results across players.
+pub(super) fn preload_equipped(players: &[(u128, String)]) {
+    thread_local! {
+        static NEXT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
+    let now = Instant::now();
+    if !NEXT.with(|next| {
+        if next.get().is_some_and(|at| now < at) { return false; }
+        next.set(Some(now + Duration::from_millis(100)));
+        true
+    }) {
+        return;
+    }
+    let own = horizon_client::discord_presence::native_account();
+    let directory = horizon_client::native_skins::directory();
+    if directory.texture_base().is_empty() {
+        return;
+    }
+    for (uuid, name) in players.iter().take(128) {
+        for cosmetic in directory.cosmetics(name, Some(*uuid), own.as_deref()) {
+            get(directory.texture_base(), cosmetic);
+        }
+    }
+}
+
+pub(super) fn preload_own(name: &str) {
+    let own = horizon_client::discord_presence::native_account();
+    let directory = horizon_client::native_skins::directory();
+    if directory.texture_base().is_empty() { return; }
+    let uuid = horizon_client::auth::current().map(|session| session.uuid);
+    for cosmetic in directory.cosmetics(name, uuid, own.as_deref()) {
+        get(directory.texture_base(), cosmetic);
+    }
+    if let Some(look) = directory.find(name, uuid, uuid.is_some(), own.as_deref())
+        && let Some(animation) = look.animation
+    {
+        horizon_client::native_skins::preload_cape(&animation);
+    }
+}
+
+/// The render and warmup paths never wait for disk, network or model baking.
 fn get(base: &str, cosmetic: &horizon_client::native_skins::CosmeticRef) -> Option<Arc<Native>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
     let key = (cosmetic.model.clone(), cosmetic.texture.clone(), cosmetic.side);
     let mut cache = library();
     match cache.get(&key) {
@@ -767,6 +742,9 @@ fn get(base: &str, cosmetic: &horizon_client::native_skins::CosmeticRef) -> Opti
         Some(State::Loading) => return None,
         Some(State::Failed(at)) if at.elapsed() < RETRY => return None,
         _ => {}
+    }
+    if ACTIVE.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 6).then_some(n + 1)).is_err() {
+        return None;
     }
     cache.insert(key.clone(), State::Loading);
     let (base, cosmetic, done) = (base.to_owned(), cosmetic.clone(), key.clone());
@@ -778,9 +756,11 @@ fn get(base: &str, cosmetic: &horizon_client::native_skins::CosmeticRef) -> Opti
                 None => State::Failed(Instant::now()),
             };
             library().insert(done, state);
+            ACTIVE.fetch_sub(1, Ordering::Relaxed);
         });
     if spawned.is_err() {
         cache.insert(key, State::Failed(Instant::now()));
+        ACTIVE.fetch_sub(1, Ordering::Relaxed);
     }
     None
 }
@@ -1395,6 +1375,17 @@ fn previews() -> &'static Mutex<HashMap<String, Preview>> {
     MODELS.get_or_init(Default::default)
 }
 
+/// Share decoded models between the in-world renderer and the Locker preview.
+fn load_model(base: &str, hash: &str) -> Option<Arc<Model>> {
+    let lock = previews();
+    if let Some(Preview::Ready(model)) = lock.lock().unwrap_or_else(|e| e.into_inner()).get(hash) {
+        return Some(model.clone());
+    }
+    let model = Arc::new(Model::parse(&fetch(base, hash, MAX_MODEL_BYTES)?).ok()?);
+    lock.lock().unwrap_or_else(|e| e.into_inner()).insert(hash.to_owned(), Preview::Ready(model.clone()));
+    Some(model)
+}
+
 /// A cosmetic's model for the Locker's preview; the first ask starts the download.
 pub fn preview_model(base: &str, hash: &str) -> Option<Arc<Model>> {
     let mut cache = previews().lock().unwrap_or_else(|e| e.into_inner());
@@ -1409,9 +1400,12 @@ pub fn preview_model(base: &str, hash: &str) -> Option<Arc<Model>> {
     let spawned = std::thread::Builder::new().name("Native cosmetic model".into()).spawn({
         let (base, hash) = (base.clone(), hash.clone());
         move || {
-            let model = fetch(&base, &hash, MAX_MODEL_BYTES).and_then(|b| Model::parse(&b).ok());
-            let state = model.map_or_else(|| Preview::Failed(Instant::now()), |m| Preview::Ready(Arc::new(m)));
-            previews().lock().unwrap_or_else(|e| e.into_inner()).insert(hash, state);
+            if load_model(&base, &hash).is_none() {
+                let mut cache = previews().lock().unwrap_or_else(|e| e.into_inner());
+                if !matches!(cache.get(&hash), Some(Preview::Ready(_))) {
+                    cache.insert(hash, Preview::Failed(Instant::now()));
+                }
+            }
         }
     });
     if spawned.is_err() {

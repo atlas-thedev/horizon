@@ -38,7 +38,7 @@ mod music_view;
 mod module;
 mod modules;
 mod qol_modules;
-mod net;
+pub(super) mod net;
 mod game_theme;
 mod onboarding;
 mod pause_view;
@@ -69,6 +69,7 @@ mod voice_audio;
 mod voice_modules;
 mod voice_net;
 mod wardrobe;
+mod world_create;
 mod widgets;
 
 use super::{Game, ItemStack, Screen};
@@ -151,6 +152,7 @@ struct State {
     /// The list as last shown: an open dialog draws over it (the game's dialog screens do not carry the list).
     servers_last: Option<servers_view::ServersInfo>,
     servers_classic: bool,
+    world_create: world_create::WorldCreate,
     /// The chat to open the Relay screen on (from a toast).
     relay_select: Option<String>,
     toasts: toasts::Toasts,
@@ -165,6 +167,7 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
         let mut slot = cell.borrow_mut();
         let state = slot.get_or_insert_with(|| {
             net::start(game_dir());
+            horizon_client::native_skins::set_asset_reader(net::texture_bytes);
             relay::start();
             music::init(game_dir().as_deref());
             music::start();
@@ -209,6 +212,7 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
             servers_dialog: servers_dialogs::ServerDialog::default(),
             servers_last: None,
             servers_classic: false,
+            world_create: world_create::WorldCreate::default(),
             relay_select: None,
             toasts: toasts::Toasts::default(),
             }
@@ -1288,21 +1292,10 @@ impl Game<'_> {
     }
 
     fn native_pause_info(&self) -> pause_view::PauseInfo {
-        let single = !self.external_server();
         pause_view::PauseInfo {
-            title: self.translate("menu.game", "Game Menu"),
-            back: self.translate("menu.returnToGame", "Back to Game"),
-            advancements: self.translate("gui.advancements", "Advancements"),
-            stats: self.translate("gui.stats", "Statistics"),
-            options: self.translate("menu.options", "Options..."),
-            world: self.translate("options.worldOptions.button", "World Options..."),
-            leave: if single {
-                self.translate("menu.returnToMenu", "Save and Quit to Title")
-            } else {
-                self.translate("menu.disconnect", "Disconnect")
-            },
-            single,
+            single: !self.external_server(),
             unread: relay::unread_total(),
+            player: self.options.player_name(),
         }
     }
 
@@ -1317,7 +1310,7 @@ impl Game<'_> {
             P::Options => 1,
             P::WorldOptions => 9,
             P::Leave => 2,
-            P::Relay | P::Menu | P::Cosmetics => {
+            P::Relay | P::Menu | P::Cosmetics | P::Screenshots | P::Settings => {
                 // The pause menu gives way to the Native screen (closing it returns to the game).
                 self.pause_focus = None;
                 self.screen = Screen::Playing;
@@ -1332,13 +1325,15 @@ impl Game<'_> {
                                 s.relay_select = None;
                                 s.apply(&menu::Action::OpenRelay);
                             }
-                            P::Menu => {
-                                s.relay_open = false;
-                                s.apply(&menu::Action::OpenMenu(0));
-                            }
                             _ => {
                                 s.relay_open = false;
-                                s.apply(&menu::Action::OpenMenu(1));
+                                let tab = match action {
+                                    P::Cosmetics => menu::TAB_LOCKER,
+                                    P::Screenshots => menu::TAB_SHOTS,
+                                    P::Settings => menu::TAB_SETTINGS,
+                                    _ => menu::TAB_MODS,
+                                };
+                                s.apply(&menu::Action::OpenMenu(tab));
                             }
                         }
                     });
@@ -1382,7 +1377,15 @@ impl Game<'_> {
 /// The title's own page (not a world list or the options) is the Native one, when it is switched on.
 pub(super) fn native_title_active(title: &horizon_client::title::Title) -> bool {
     use horizon_client::title::Mode;
-    with_state(|s| match &title.mode {
+    with_state(|s| {
+        if !matches!(title.mode, Mode::Create { .. }) {
+            s.world_create.closed(matches!(title.mode, Mode::Main | Mode::Select { .. } | Mode::Realms(_)));
+        }
+        match &title.mode {
+        Mode::Create { .. } => {
+            s.title_main = false;
+            !s.world_create.classic
+        }
         Mode::Main => {
             s.servers_classic = false;
             s.servers.closed();
@@ -1405,6 +1408,7 @@ pub(super) fn native_title_active(title: &horizon_client::title::Title) -> bool 
             s.cfg.custom_servers && !s.servers_classic
         }
         _ => false,
+        }
     })
 }
 
@@ -1416,6 +1420,8 @@ static RESOURCES_GENERATION: std::sync::atomic::AtomicUsize = std::sync::atomic:
 /// Begin with the startup menu's resource directory while the full pack is still loading.
 pub(super) fn preload_title_world(root: &std::path::Path) {
     net::start(game_dir());
+    horizon_client::native_skins::set_asset_reader(net::texture_bytes);
+    drop(horizon_client::native_skins::directory());
     let cfg = UiConfig::load(game_dir().as_deref());
     native_ui::theme::set_palette(cfg.game_theme.as_ref().map(game_theme::Preference::palette));
     {
@@ -1467,8 +1473,10 @@ pub(super) fn native_title_background(batch: &mut HudBatch) {
         let scale = native_ui::brand::title_scale(fb) * state.cfg.scale;
         let c = &mut state.canvas;
         c.begin(fb[0], fb[1], scale);
-        if !state.title_main || !state.onboarding.visible(&state.cfg) {
-            state.title.background(c, state.title_main, state.cfg.title_style == "simple");
+        if !state.title_main {
+            c.fill(0.0, 0.0, c.width(), c.height(), native_ui::theme::page());
+        } else if !state.onboarding.visible(&state.cfg) {
+            state.title.background(c, true, state.cfg.title_style == "simple");
         }
         c.finish(batch);
     });
@@ -1507,13 +1515,15 @@ pub(super) fn native_title_frame(
         }
         let mut deferred = None;
         horizon_client::native_skins::set_local_player(Some(player));
+        super::native_cosmetics::preload_own(player);
         let info = title_view::TitleInfo {
             allows_multiplayer,
             game_dir: game_dir(),
             player: player.to_owned(),
+            saves: Some(title.saves.clone()),
             simple_style: state.cfg.title_style == "simple",
         };
-        let overlay = if dialog.is_some() { 5 } else if servers.is_some() { 4 } else { state.title_overlay };
+        let overlay = if matches!(title.mode, horizon_client::title::Mode::Create { .. }) { 6 } else if dialog.is_some() { 5 } else if servers.is_some() { 4 } else { state.title_overlay };
         if dialog.is_none() {
             state.servers_dialog.closed();
         }
@@ -1533,6 +1543,11 @@ pub(super) fn native_title_frame(
         } else {
             state.ui.interactive = reveal.is_none();
             match overlay {
+            6 => {
+                if let Some((submit, draft)) = state.world_create.draw(&mut state.ui, c, &title.mode) {
+                    state.title_pending = Some(title_view::TitleAct::CreateWorld(submit, draft));
+                }
+            }
             5 => {
                 if let Some(list) = state.servers_last.as_ref() {
                     state.servers.draw_behind(&mut state.ui, c, list);
@@ -1603,6 +1618,12 @@ pub(super) fn native_title_frame(
                     state.who = player.to_owned();
                     state.menu.opened(state.ui.now);
                 }
+                Some(title_view::TitleAct::MenuTab(tab)) => {
+                    state.title_overlay = 1;
+                    state.who = player.to_owned();
+                    deferred = Some(menu::Action::OpenMenu(tab));
+                }
+                Some(title_view::TitleAct::ReplayGuide) => state.onboarding.restart(),
                 Some(title_view::TitleAct::Relay) => {
                     state.title_overlay = 2;
                     state.relay.opened(&mut state.ui, None);
@@ -1884,11 +1905,29 @@ pub(super) fn native_title_apply(title: &mut horizon_client::title::Title, act: 
             }
             None
         }
+        TitleAct::CreateWorld(submit, draft) => {
+            use world_create::Submit;
+            match submit {
+                Submit::Cancel => {
+                    title.escape();
+                    None
+                }
+                Submit::Vanilla => {
+                    draft.apply(&mut title.mode);
+                    with_state(|s| s.world_create.classic = true);
+                    None
+                }
+                Submit::Create => {
+                    draft.apply(&mut title.mode);
+                    Some(title.create_or_upload())
+                }
+            }
+        }
         TitleAct::ServersClassic => {
             with_state(|s| s.servers_classic = true);
             None
         }
-        TitleAct::NativeMods | TitleAct::Relay | TitleAct::Classic | TitleAct::SetStyle(_) | TitleAct::SwitchAccount(_) => None,
+        TitleAct::NativeMods | TitleAct::MenuTab(_) | TitleAct::ReplayGuide | TitleAct::Relay | TitleAct::Classic | TitleAct::SetStyle(_) | TitleAct::SwitchAccount(_) => None,
     }
 }
 
@@ -1937,7 +1976,7 @@ pub(super) fn native_title_event(event: &WindowEvent, modifiers: winit::keyboard
                     return;
                 }
                 let State { ui, menu, editor, relay, title, title_overlay, events, .. } = s;
-                if pressed && glfw == ui::KEY_ESCAPE && !title.accounts_open() {
+                if pressed && glfw == ui::KEY_ESCAPE && *title_overlay != 0 && !title.accounts_open() {
                     let kept = match *title_overlay {
                         1 => menu.escape(ui),
                         2 => relay.escape(ui),

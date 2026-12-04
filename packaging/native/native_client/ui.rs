@@ -45,6 +45,12 @@ pub enum Event {
     Char(char),
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum TextInput {
+    Key(i32, i32),
+    Char(char),
+}
+
 pub struct Ui {
     pub mx: f32,
     pub my: f32,
@@ -58,6 +64,7 @@ pub struct Ui {
     pub scroll: f32,
     pub chars: Vec<char>,
     pub keys: Vec<(i32, i32)>,
+    key_char_offsets: Vec<usize>,
     pub dt: f32,
     last: Option<Instant>,
     /// The id the mouse went down on.
@@ -94,6 +101,7 @@ impl Default for Ui {
             scroll: 0.0,
             chars: Vec::new(),
             keys: Vec::new(),
+            key_char_offsets: Vec::new(),
             dt: 0.016,
             last: None,
             active: None,
@@ -125,6 +133,7 @@ impl Ui {
         self.scroll = 0.0;
         self.chars.clear();
         self.keys.clear();
+        self.key_char_offsets.clear();
         self.cursor_text = false;
         self.cursor_hand = false;
         self.interactive = true;
@@ -150,6 +159,7 @@ impl Ui {
                     if *pressed {
                         // The modifier keys seen going down are always right: add them to what the event carried.
                         self.keys.push((*code, mods | self.held_mods()));
+                        self.key_char_offsets.push(self.chars.len());
                     }
                 }
                 Event::Char(c) => {
@@ -167,6 +177,19 @@ impl Ui {
             self.active = None;
         }
         self.focus_claimed = false;
+    }
+
+    pub(super) fn text_input(&self) -> Vec<TextInput> {
+        let mut input = Vec::with_capacity(self.keys.len() + self.chars.len());
+        let mut cursor = 0;
+        for (index, &(key, mods)) in self.keys.iter().enumerate() {
+            let end = self.key_char_offsets.get(index).copied().unwrap_or(self.chars.len()).min(self.chars.len());
+            input.extend(self.chars[cursor..end].iter().copied().map(TextInput::Char));
+            input.push(TextInput::Key(key, mods));
+            cursor = end;
+        }
+        input.extend(self.chars[cursor..].iter().copied().map(TextInput::Char));
+        input
     }
 
     /// One bit per GLFW code 340 - 347 (left shift, ctrl, alt, super, then the right ones).

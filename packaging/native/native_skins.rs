@@ -696,6 +696,7 @@ fn apply_to(
         } else if let Some(cape) = look.cape {
             textures.cape = Some(cape);
             if let Some(animation) = look.animation {
+                preload_cape(&animation);
                 animated.push((uuid, animation));
             }
         }
@@ -767,10 +768,21 @@ fn hd_frames(width: u32, height: u32, rgba: &[u8], frames: u32) -> Option<HdFram
     Some((width, frame_h, list))
 }
 
+type AssetReader = fn(&str, u64) -> Option<Vec<u8>>;
+static ASSET_READER: OnceLock<AssetReader> = OnceLock::new();
+
+pub fn set_asset_reader(read: AssetReader) {
+    let _ = ASSET_READER.set(read);
+}
+
 fn fetch_strip(url: &str, frames: u32) -> Option<(Vec<Vec<u8>>, Option<HdFrames>)> {
-    let response = agent(Duration::from_secs(20)).get(url).call().ok()?;
-    let mut body = Vec::new();
-    response.into_reader().take(MAX_JSON).read_to_end(&mut body).ok()?;
+    let download = || {
+        let response = agent(Duration::from_secs(20)).get(url).call().ok()?;
+        let mut body = Vec::new();
+        response.into_reader().take(MAX_JSON).read_to_end(&mut body).ok()?;
+        Some(body)
+    };
+    let body = ASSET_READER.get().and_then(|read| read(url, MAX_JSON)).or_else(download)?;
     let (w, h, rgba) = crate::hud::decode_bytes(&body).ok()?;
     Some((split_strip(w, h, &rgba, frames)?, hd_frames(w, h, &rgba, frames)))
 }
@@ -786,20 +798,13 @@ fn started() -> Instant {
     *START.get_or_init(Instant::now)
 }
 
-/// The atlas location of an animated cape and, when the slot needs new
-/// pixels (a new frame, or `present` says the slot was lost), the frame to
-/// upload with `store_skin`. `None` until the strip is downloaded: the cape's
-/// first frame (its still cape) shows meanwhile.
-pub fn animated_cape(
-    animation: &Animation,
-    present: impl Fn(&str) -> bool,
-) -> Option<(String, Option<Vec<u8>>)> {
-    let location = format!(
-        "capes/native-{}",
-        crate::skins::texture_hash(&animation.strip).unwrap_or_default()
-    );
-    let mut cache = strips();
-    let ready = match cache.strips.get(&animation.strip) {
+/// Starts decoding an animated cape while its first frame and player model are still loading.
+pub fn preload_cape(animation: &Animation) {
+    request_strip(&mut strips(), animation);
+}
+
+fn request_strip(cache: &mut Strips, animation: &Animation) -> Option<usize> {
+    match cache.strips.get(&animation.strip) {
         Some(Strip::Ready(frames, _)) => Some(frames.len()),
         Some(Strip::Loading) => None,
         Some(Strip::Failed(at)) if at.elapsed() < STRIP_RETRY => None,
@@ -825,7 +830,21 @@ pub fn animated_cape(
             }
             None
         }
-    }?;
+    }
+}
+
+/// The atlas location of an animated cape and, when needed, the frame to upload.
+/// The still cape shows while the strip is loading.
+pub fn animated_cape(
+    animation: &Animation,
+    present: impl Fn(&str) -> bool,
+) -> Option<(String, Option<Vec<u8>>)> {
+    let location = format!(
+        "capes/native-{}",
+        crate::skins::texture_hash(&animation.strip).unwrap_or_default()
+    );
+    let mut cache = strips();
+    let ready = request_strip(&mut cache, animation)?;
     let frame = frame_at(animation, started().elapsed()) % ready;
     let fresh = cache.shown.get(&location) != Some(&frame) || !present(&location);
     let upload = fresh

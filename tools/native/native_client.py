@@ -81,6 +81,9 @@ if sources != CLIENT / 'game':
     text = text.replace(old_click, '    let outcome = title.multiplayer_click(Some(id), 0.0, 0.0, (0.0, 0.0));\n')
     menu.write_text(text, encoding='utf-8')
     patch(CLIENT / 'title.rs', '    pub(crate) fn multiplayer_click(\n', '    pub fn multiplayer_click(\n')
+# Use the host's create flow for local worlds and Realms, including its confirmation and datapack handling.
+patch(CLIENT / 'title.rs', '    fn create_or_upload(&mut self) -> Action {\n',
+      '    pub fn create_or_upload(&mut self) -> Action {\n')
 
 # Native Music decodes songs with symphonia and plays them through cpal; Native Voice adds Opus, WebRTC's audio
 # processing and AES-GCM. The lock file learns the new packages when the build resolves them, so the builds run

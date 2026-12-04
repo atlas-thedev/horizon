@@ -121,8 +121,8 @@ impl ServerDialog {
         let h = if delete { 168.0 } else if direct { 196.0 } else { 330.0 };
         let (x, y) = ((w_all - w) / 2.0, (h_all - h) / 2.0);
         c.push_alpha(a);
-        c.round(x, y, w, h, 12.0, 0xFF0A0B0E);
-        c.outline(x, y, w, h, 12.0, 1.0, theme::hairline_strong());
+        c.round(x, y, w, h, 16.0, theme::surface());
+        c.outline(x, y, w, h, 16.0, 1.0, theme::hairline_strong());
         let title = match info {
             DialogInfo::Delete { .. } => tr("selectServer.delete", "Delete"),
             DialogInfo::Direct { .. } => tr("selectServer.direct", "Direct Connection"),
@@ -199,7 +199,7 @@ impl ServerDialog {
         };
         let ok = c.ellipsize(font::SEMIBOLD, 12.5, &ok, bw - 20.0);
         let style = if delete { ui::BTN_DANGER } else { ui::BTN_PRIMARY };
-        if bottom_button(ui, c, "servers:dlg:ok", x + w - 20.0 - bw, by, bw, &ok, style, valid) {
+        if bottom_button(ui, c, "servers:dlg:ok", [x + w - 20.0 - bw, by, bw, bh], &ok, style, valid) {
             submit = true;
         }
         let cancel = ui.button(c, "servers:dlg:cancel", x + w - 20.0 - bw * 2.0 - 8.0, by, bw, bh, &tr("gui.cancel", "Cancel"), 0, ui::BTN_GLASS);

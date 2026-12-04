@@ -219,7 +219,7 @@ impl TitleAccounts {
         }
 
         ui.interactive = interactive && self.panel != Panel::Add;
-        let chip = (c.text_width(font::SEMIBOLD, 12.5, player) + 65.0).clamp(118.0, 172.0);
+        let chip = chip_width(c, player);
         c.push_alpha(entrance);
         self.draw_chip(ui, c, right - chip, top, chip, player);
         c.pop_alpha();
@@ -1035,6 +1035,10 @@ impl TitleAccounts {
         }
         None
     }
+}
+
+pub(super) fn chip_width(c: &mut Canvas, player: &str) -> f32 {
+    (c.text_width(font::SEMIBOLD, 12.5, player) + 65.0).clamp(118.0, 172.0)
 }
 
 fn draw_status(c: &mut Canvas, message: &str, x: f32, y: f32, w: f32) {

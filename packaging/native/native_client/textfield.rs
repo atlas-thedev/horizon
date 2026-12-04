@@ -159,7 +159,12 @@ impl TextField {
 
         let fw = ui.anim_on(&format!("{}#f", self.id), focused, 14.0);
         if !self.bare {
-            c.round(x, y, w, h, 10.0, theme::mix(0xCC0B0C10, 0xF00E1014, fw));
+            let bg = if theme::customized() {
+                theme::mix(theme::panel(), theme::panel_hover(), fw)
+            } else {
+                theme::mix(0xCC0B0C10, 0xF00E1014, fw)
+            };
+            c.round(x, y, w, h, 10.0, bg);
             c.outline(
                 x,
                 y,
@@ -167,7 +172,7 @@ impl TextField {
                 h,
                 10.0,
                 1.0,
-                theme::mix(if over { theme::hairline_strong() } else { theme::hairline() }, 0x47FFFFFF, fw),
+                theme::mix(if over { theme::hairline_strong() } else { theme::hairline() }, theme::border_hover(), fw),
             );
         }
         let lh = c.line_height(font::REGULAR, size);
@@ -219,16 +224,16 @@ impl TextField {
 
     fn edit(&mut self, ui: &mut Ui) -> bool {
         let mut submit = false;
-        let chars = std::mem::take(&mut ui.chars);
-        for ch in &chars {
-            if (*ch as u32) < 32 || *ch as u32 == 127 {
-                continue;
-            }
-            self.insert(&ch.to_string());
-        }
-        ui.chars = chars;
-        let keys = ui.keys.clone();
-        for (key, mods) in keys {
+        for input in ui.text_input() {
+            let (key, mods) = match input {
+                ui::TextInput::Key(key, mods) => (key, mods),
+                ui::TextInput::Char(ch) => {
+                    if !ch.is_control() {
+                        self.insert(&ch.to_string());
+                    }
+                    continue;
+                }
+            };
             let ctrl = mods & (ui::MOD_CONTROL | ui::MOD_SUPER) != 0;
             let shift = mods & ui::MOD_SHIFT != 0;
             self.blink_start = ui.now;
@@ -428,6 +433,24 @@ mod tests {
         ui.keys = vec![(KEY_INSERT, ui::MOD_SHIFT)];
         f.edit(&mut ui);
         assert_eq!(f.value(), "new.example");
+    }
+
+    #[test]
+    fn select_all_then_type_in_the_same_frame_keeps_the_first_characters() {
+        let mut field = TextField::new("world:name");
+        field.set("New World");
+        let mut ui = Ui::default();
+        ui.begin(
+            &[
+                ui::Event::Key { code: KEY_A, mods: ui::MOD_CONTROL, pressed: true },
+                ui::Event::Char('P'),
+                ui::Event::Char('a'),
+                ui::Event::Char('r'),
+            ],
+            1.0,
+        );
+        field.edit(&mut ui);
+        assert_eq!(field.value(), "Par");
     }
 
     #[test]

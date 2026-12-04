@@ -1,14 +1,11 @@
-//! `TitleView`: the Native title screen, a modern take (the same as the Java
-//! mod's): the menu down the left (Play first, in the launcher's blue), you
-//! standing in a whole block world (`title_world`) in the middle with your nametag
-//! over your head, the quest and the sponsored card on the right when there is
-//! room. Friends top-right, the announcement
-//! top-centre, the version and Mojang's line along the bottom.
+//! The Native title, with the player in their world, Quick Play, and account and client shortcuts.
 
 use super::ads::{self, Ad};
 use super::avatars;
 use super::common::badge;
 use super::relay;
+use super::pause_view::{flat, shortcut};
+use super::servers_view::tr;
 use super::ui::{self, Ui};
 use crate::native_ui::{Canvas, brand::Mark, font, icons, theme};
 use std::collections::HashSet;
@@ -25,6 +22,8 @@ pub enum TitleAct {
     Quit,
     SwitchAccount(super::title_accounts::SessionGrant),
     NativeMods,
+    MenuTab(usize),
+    ReplayGuide,
     Relay,
     /// The game's Language screen (vanilla's globe button).
     Language,
@@ -43,6 +42,7 @@ pub enum TitleAct {
     ServerMove { index: usize, up: bool },
     /// The game's own multiplayer screen, until the title shows again.
     ServersClassic,
+    CreateWorld(super::world_create::Submit, super::world_create::Draft),
     /// A Native dialog's answer for the game's Add / Edit server screen (`done` false: cancelled).
     ServerForm { name: String, address: String, packs: Option<bool>, done: bool },
     /// The Direct Connection dialog's answer (`join` false: cancelled).
@@ -58,6 +58,7 @@ pub struct TitleInfo {
     pub allows_multiplayer: bool,
     pub game_dir: Option<std::path::PathBuf>,
     pub player: String,
+    pub saves: Option<std::path::PathBuf>,
     pub simple_style: bool,
 }
 
@@ -101,18 +102,13 @@ fn title_promo(doc: &super::home::Doc) -> Option<&super::home::Promo> {
     doc.promos.iter().find(|p| !(doc.discord_linked && p.buttons.first().is_some_and(|b| b.action == "discord-link")))
 }
 
-fn modern_left(width: f32) -> f32 {
-    if width < 1000.0 { 24.0 } else { 44.0 }
-}
-
-fn modern_top(height: f32, promo: bool) -> f32 {
-    let total = 365.0 + if promo { PROMO_H + 12.0 } else { 0.0 };
-    24.0f32.max((height * 0.2).min((height - 40.0 - total) / 2.0))
+fn title_inset(w: f32) -> f32 {
+    (w * 0.024).clamp(14.0, 27.0)
 }
 
 pub(super) fn brand_mark(c: &Canvas) -> Mark {
-    let promo = super::home::get().as_ref().and_then(title_promo).is_some();
-    Mark { x: modern_left(c.width()) + 21.0, y: modern_top(c.height(), promo) + 23.0, size: 40.0 }
+    let inset = title_inset(c.width());
+    Mark { x: inset + 12.0, y: inset + 14.0, size: 25.0 }
 }
 
 fn style_icon(mode: &str) -> u32 {
@@ -270,9 +266,9 @@ impl TitleView {
         super::title_world::draw(c, 0.0, 0.0, w, h);
         if main {
             c.fill(0.0, 0.0, w, h, 0x1A000000);
-            c.gradient_h(0.0, 0.0, (w * 0.55).min(680.0), h, 0xB3000000, 0x00000000);
-            c.gradient_v(0.0, 0.0, w, 110.0, 0x59000000, 0x00000000);
-            c.gradient_v(0.0, h * 0.7, w, h * 0.3 + 1.0, 0x00000000, 0xB3000000);
+            c.gradient_h(0.0, 0.0, (w * 0.50).max(520.0).min(w), h, 0xB3000000, 0x00000000);
+            c.gradient_v(0.0, 0.0, w, 110.0f32.min(h * 0.26), 0x80000000, 0x00000000);
+            c.gradient_v(0.0, h * 0.62, w, h * 0.38 + 1.0, 0x00000000, 0x99000000);
             return;
         }
         c.fill(0.0, 0.0, w, h, 0x45000000);
@@ -284,115 +280,28 @@ impl TitleView {
         self.opened(ui);
         super::wardrobe::sync_session();
         let (w_all, h_all) = (c.width(), c.height());
-        let simple = info.simple_style;
+        if !info.simple_style {
+            return self.draw_home(ui, c, info, show_brand);
+        }
         if self.accounts.is_open() && self.style_menu_open {
             self.style_menu_open = false;
         }
         if ui.interactive && self.style_menu_open && ui.key(ui::KEY_ESCAPE) {
             self.style_menu_open = false;
         }
-        let overlay_open = self.accounts.is_open() || self.style_menu_open;
         let interactive = ui.interactive;
-        if overlay_open {
-            ui.interactive = false;
-        }
+        ui.interactive = interactive && !self.accounts.is_open() && !self.style_menu_open;
         let inn = ui.anim("title#in", 1.0, 4.0);
-        c.push_alpha(inn);
-        let mut act = None;
+        let pill = self.appear(ui, 1);
         let home = super::home::get();
         let promo = home.as_ref().and_then(title_promo);
         let ads: Vec<Ad> = ads::list(info.game_dir.clone()).into_iter().filter(|a| !self.hidden_ads.contains(&a.id)).collect();
-        let quests = home.as_ref().is_some_and(|d| !d.quests.is_empty());
-        let pad = if simple { 16.0 } else { modern_left(w_all) };
-        let pill = self.appear(ui, 1);
-
-        if simple {
-            if let Some(a) = self.draw_simple_layout(ui, c, info, home.as_ref(), promo, &ads, w_all, h_all, pill) {
-                act = Some(a);
-            }
-        } else {
-            // Three columns: the menu, you, the cards (only when there is room for all three).
-            let pw = (w_all * 0.26).clamp(270.0, 340.0);
-            let cards_w = (w_all * 0.23).min(300.0);
-            let cards = (quests || !ads.is_empty()) && cards_w >= 205.0 && w_all - pad * 2.0 - pw - cards_w >= 300.0;
-            let stage_x = pad + pw + 12.0;
-            let stage_r = if cards { w_all - pad - cards_w - 12.0 } else { w_all - pad };
-            let stage_w = stage_r - stage_x;
-
-            // You, standing on the world's ground (it was drawn for your feet to land here).
-            if stage_w >= 200.0 {
-                let s = (super::title_world::player_height(h_all) / 32.0).min(stage_w / 66.0);
-                let feet = h_all * super::title_world::FEET;
-                let (bw, bh) = (30.0 * s, 50.0 * s); // the preview frames the model in 30 x 50 model pixels
-                let cx = stage_x + stage_w / 2.0;
-                let top = feet - 19.0 * s - bh / 2.0;
-                let e = self.appear(ui, 3);
-                c.push_alpha(e);
-                self.player.set_pitch(PITCH);
-                self.player.nametag = Some(info.player.clone()).filter(|n| !n.is_empty());
-                let locker = super::wardrobe::snapshot();
-                self.player.draw(ui, c, "title:you", cx - bw / 2.0, top + (1.0 - e) * 18.0, bw, bh, &locker, &info.player, None, None);
-                c.pop_alpha();
-            }
-
-            // The menu.
-            if let Some(a) = self.menu(ui, c, info, home.as_ref(), promo, pad, pw, h_all, show_brand) {
-                act = Some(a);
-            }
-
-            // Top-right: friends online (opens Relay).
-            c.push_alpha(pill);
-            if self.friends_pill(ui, c, w_all - 16.0, 61.0) {
-                act = Some(TitleAct::Relay);
-            }
-            c.pop_alpha();
-            // Top-centre: the sale (with its countdown) or the announcement.
-            if let Some(d) = home.as_ref()
-                && let Some(b) = d.banner.as_ref()
-                && self.hidden_banner.as_deref() != Some(b.text.as_str())
-            {
-                c.push_alpha(self.appear(ui, 0));
-                self.banner(ui, c, d, b, w_all, 14.0);
-                c.pop_alpha();
-            }
-            // Right: the sponsored card at the bottom, the quest card over it (if tight vertically, keep quests visible).
-            if cards {
-                let card_x = w_all - pad - cards_w;
-                let mut cy = h_all - 40.0;
-                let e = self.appear(ui, 5);
-                c.push_alpha(e);
-                let ad_h = if ads.is_empty() { 0.0 } else { cards_w * 5.0 / 12.0 + 62.0 };
-                let quest = home.as_ref().and_then(|d| self.quest_layout(c, d, cards_w).map(|copy| (d, copy)));
-                let qh = quest.as_ref().map_or(0.0, |(_, copy)| copy.height);
-                let show_ad = !ads.is_empty() && (!quests || cy - ad_h - 12.0 - qh >= 64.0) && cy - ad_h >= 64.0;
-                if show_ad {
-                    cy -= ad_h;
-                    if let Some(a) = self.ad_card(ui, c, &ads, card_x + (1.0 - e) * 20.0, cy, cards_w) {
-                        act = Some(a);
-                    }
-                    cy -= 12.0;
-                }
-                if let Some((d, copy)) = quest
-                    && cy - qh >= 64.0
-                    && let Some(a) = self.quest_card(ui, c, d, card_x + (1.0 - e) * 20.0, cy - qh, cards_w, &copy)
-                {
-                    act = Some(a);
-                }
-                c.pop_alpha();
-            }
-
-            // The footer, as vanilla: the version bottom-left, Mojang bottom-right.
-            let fy = h_all - 22.0;
-            let version = format!("Minecraft {}  \u{b7}  Native Client", horizon_core::VANILLA_VERSION);
-            c.text(font::MEDIUM, 11.0, &version, pad, fy, 0x99FFFFFF);
-            let copy = "Copyright Mojang AB. Do not distribute!";
-            let cwid = c.text_width(font::MEDIUM, 11.0, copy);
-            c.text(font::MEDIUM, 11.0, copy, w_all - pad - cwid, fy, 0x99FFFFFF);
-        }
+        c.push_alpha(inn);
+        let mut act = self.draw_simple_layout(ui, c, info, home.as_ref(), promo, &ads, w_all, h_all, pill);
         c.pop_alpha();
 
         // Top-right Native bar: Style dropdown pinned at exact same spot (Modern / Simple / Vanilla) + Account switcher beside it
-        let mode = if simple { "simple" } else { "modern" };
+        let mode = "simple";
         let right_edge = w_all - 16.0;
         let style_w = style_chip_width(c, mode);
         ui.interactive = interactive && !self.accounts.is_open();
@@ -695,119 +604,171 @@ impl TitleView {
 
     /// The menu down the left: the brand, Play, the other ways in, then the small buttons and the promo.
     #[allow(clippy::too_many_arguments)]
-    fn menu(&mut self, ui: &mut Ui, c: &mut Canvas, info: &TitleInfo, home: Option<&super::home::Doc>, promo: Option<&super::home::Promo>, x: f32, w: f32, h_all: f32, show_brand: bool) -> Option<TitleAct> {
-        let mut act = None;
-        let (rh, gap, sq) = (46.0f32, 8.0f32, 40.0f32);
-        let mut y = modern_top(h_all, promo.is_some());
-        let mp = info.allows_multiplayer;
-        let tr = |key: &str, fallback: &str| horizon_client::lang::get_or(key, fallback);
-
-        // The brand.
-        let e0 = self.appear(ui, 0);
-        c.push_alpha(e0);
+    fn draw_home(&mut self, ui: &mut Ui, c: &mut Canvas, info: &TitleInfo, show_brand: bool) -> Option<TitleAct> {
+        let (w, h) = (c.width(), c.height());
+        let inset = title_inset(w);
+        let interactive = ui.interactive;
+        let mut action = None;
+        if self.accounts.is_open() || (ui.interactive && ui.key(ui::KEY_ESCAPE)) {
+            self.style_menu_open = false;
+        }
+        ui.interactive = interactive && !self.accounts.is_open() && !self.style_menu_open;
+        let wide = w >= 820.0;
+        let name = if info.player.is_empty() { tr("native.account.player", "Player") } else { info.player.clone() };
+        let cx = if wide { w * 0.66 } else { w * 0.5 };
+        let mut scale = (super::title_world::player_height(h) / 32.0).min(w / 95.0);
+        let feet = if wide {
+            h * super::title_world::FEET
+        } else {
+            scale = scale.min((h - 350.0).max(56.0) / 48.0);
+            (h * 0.41).min(208.0)
+        };
+        let locker = super::wardrobe::snapshot();
+        let preview = [cx - 15.0 * scale, feet - 44.0 * scale, 30.0 * scale, 50.0 * scale];
+        c.push_alpha(self.appear(ui, 0));
+        self.player.set_pitch(PITCH);
+        self.player.nametag = None;
+        self.player.draw(ui, c, "home:you", preview[0], preview[1], preview[2], preview[3], &locker, &info.player, None, None);
         if show_brand {
-            Mark { x: x + 21.0, y: y + 23.0, size: 40.0 }.draw(c, 1.0);
+            let mark = brand_mark(c);
+            c.icon(icons::for_module("watermark", u32::MAX), mark.size, mark.x, mark.y, theme::WHITE);
         }
-        c.text(font::BOLD, 26.0, "Native", x + 54.0, y - 2.0, theme::TEXT_STRONG);
-        c.text(font::MEDIUM, 12.5, &format!("Minecraft {}", horizon_core::VANILLA_VERSION), x + 55.0, y + 30.0, 0xB3FFFFFF);
+        c.text(font::BOLD, 16.0, "Native", inset + 32.0, inset + 8.0, theme::WHITE);
         c.pop_alpha();
-        y += 78.0;
 
-        if self.list_row(ui, c, 1, "menu:singleplayer", x, y, w, rh, &tr("menu.singleplayer", "Singleplayer"), theme::I_PLAY, true) {
-            act = Some(TitleAct::Singleplayer);
+        let col_w = (w - inset * 2.0).min(340.0);
+        let col_x = if wide { (inset * 1.6).max(w * 0.075) } else { (w - col_w) / 2.0 };
+        let name_size = (w / 26.0).clamp(24.0, 44.0);
+        let name_h = c.line_height(font::BOLD, name_size);
+        let compact = h < 450.0;
+        let (large, row, gap, name_gap) = if compact { (39.0, 35.0, 7.0, 11.0) } else { (50.0, 44.0, 10.0, 24.0) };
+        let block = 22.0 + name_h + name_gap + large + 3.0 * (row + gap);
+        let ideal = if wide { (h - block) / 2.0 - 10.0 } else { (h - block) / 2.0 + 40.0 };
+        let floor = if wide { inset + 50.0 } else { (feet + 10.0).min(h - block - 30.0).max(inset + 38.0) };
+        let top = ideal.max(floor).min((h - block - 28.0).max(inset + 33.0));
+        let t = self.appear(ui, 1);
+        c.push_alpha(t);
+        let off = (1.0 - t) * 14.0;
+        c.text(font::MEDIUM, 14.0, &tr("native.title.welcome_back", "Welcome back"), col_x, top + off, theme::WHITE);
+        let visible = c.ellipsize(font::BOLD, name_size, &name, col_w);
+        c.text(font::BOLD, name_size, &visible, col_x + 1.0, top + off + 24.0, 0x80000000);
+        c.text(font::BOLD, name_size, &visible, col_x, top + off + 22.0, theme::WHITE);
+        c.pop_alpha();
+        let mut y = top + 22.0 + name_h + name_gap;
+        for (i, (id, label, icon, act, height, enabled)) in [
+            ("home:singleplayer", tr("menu.singleplayer", "Singleplayer"), theme::I_PLAY, TitleAct::Singleplayer, large, true),
+            ("home:multiplayer", tr("menu.multiplayer", "Multiplayer"), theme::I_SERVER, TitleAct::Multiplayer, row, info.allows_multiplayer),
+            ("home:realms", tr("menu.online", "Minecraft Realms"), theme::I_GLOBE, TitleAct::Realms, row, info.allows_multiplayer),
+        ].into_iter().enumerate() {
+            if self.home_button(ui, c, [col_x, y, col_w, height], i + 2, id, &label, icon, i == 0, enabled) {
+                action = Some(act);
+            }
+            y += height + gap;
         }
-        y += rh + gap;
-        if self.list_row(ui, c, 2, "menu:multiplayer", x, y, w, rh, &tr("menu.multiplayer", "Multiplayer"), theme::I_SERVER, mp) {
-            act = Some(TitleAct::Multiplayer);
+        let half = (col_w - gap) / 2.0;
+        if self.home_button(ui, c, [col_x, y, half, row], 5, "home:options", &tr("menu.options", "Options"), theme::I_SLIDERS, false, true) {
+            action = Some(TitleAct::Options);
         }
-        y += rh + gap;
-        if self.list_row(ui, c, 3, "menu:realms", x, y, w, rh, &tr("menu.online", "Minecraft Realms"), theme::I_CLOUD, mp) {
-            act = Some(TitleAct::Realms);
+        if self.home_button(ui, c, [col_x + half + gap, y, half, row], 5, "home:mods", &tr("native.setup.mods", "Native Mods"), theme::I_NAV_MODS, false, true) {
+            action = Some(TitleAct::NativeMods);
         }
-        y += rh + gap;
-        if self.list_row(ui, c, 4, "menu:nativemods", x, y, w, rh, "Native Mods", icons::for_module("watermark", theme::I_SPARKLES), true) {
-            act = Some(TitleAct::NativeMods);
-        }
-        y += rh + 6.0;
 
-        // A hairline, then the small row: Options, Language, Accessibility, Relay, the classic title, Quit.
-        let e = self.appear(ui, 5);
-        c.push_alpha(e);
-        c.fill(x + 4.0, y + 7.0, w - 8.0, 1.0, theme::HAIRLINE);
-        y += 15.0;
-        let opt_w = w - (sq + gap) * 5.0;
-        let options = tr("menu.options", "Options...");
-        let label = if opt_w >= 120.0 { options.as_str() } else { "" };
-        if button(ui, c, "menu:options", x, y, opt_w, sq, label, theme::I_SETTINGS) {
-            act = Some(TitleAct::Options);
-        }
-        if label.is_empty() && ui.hover(c, x, y, opt_w, sq) {
-            ui.tip(&options);
-        }
-        let mut ix = x + opt_w + gap;
-        let squares: [(&str, u32, String, TitleAct); 5] = [
-            ("menu:language", theme::I_GLOBE, tr("options.language", "Language..."), TitleAct::Language),
-            ("menu:accessibility", theme::I_PERSON, tr("options.accessibility", "Accessibility Settings..."), TitleAct::Accessibility),
-            ("menu:relay", theme::I_MESSAGE, "Relay: friends and chat".to_owned(), TitleAct::Relay),
-            ("menu:classic", theme::I_LAYERS, "Classic title screen".to_owned(), TitleAct::Classic),
-            // Like vanilla: Quit Game quits, no confirmation.
-            ("menu:quit", theme::I_POWER, tr("menu.quit", "Quit Game"), TitleAct::Quit),
-        ];
-        for (id, icon, tip, a) in squares {
-            if button(ui, c, id, ix, y, sq, sq, "", icon) {
-                act = Some(a.clone());
+        if wide && h >= 420.0 && let Some(saves) = info.saves.as_deref() {
+            let t = self.appear(ui, 6);
+            c.push_alpha(t);
+            let card_w = (w * 0.29).clamp(212.0, 300.0);
+            let shortcuts_active = ui.interactive;
+            ui.interactive &= info.allows_multiplayer;
+            if let Some(act) = super::servers_view::quick_play(ui, c, saves, w - inset - card_w, h - inset - 14.0 + (1.0 - t) * 14.0, card_w) {
+                action = Some(act);
             }
-            if ui.hover(c, ix, y, sq, sq) {
-                ui.tip(&tip);
-            }
-            if a == TitleAct::Relay {
-                let unread = relay::unread_total();
-                if unread > 0 {
-                    badge(c, ix + sq - 2.0, y + 2.0, unread);
-                }
-            }
-            ix += sq + gap;
+            ui.interactive = shortcuts_active;
+            c.pop_alpha();
         }
-        y += sq + 10.0;
-        // The title promo (Link your Discord, an event...).
-        if let (Some(p), Some(d)) = (promo, home)
-            && let Some(a) = self.promo_card(ui, c, p, d, x, y + 2.0, w, PROMO_H)
-        {
-            act = Some(a);
+        let version = format!("Native Rust  ·  Minecraft {}", horizon_core::VANILLA_VERSION);
+        c.text(font::REGULAR, 10.0, &version, inset, h - inset / 2.0 - 13.0, theme::WHITE);
+        let copy = "Copyright Mojang AB. Do not distribute!";
+        let copy_w = c.text_width(font::REGULAR, 9.0, copy);
+        c.text(font::REGULAR, 9.0, copy, w - inset - copy_w, h - inset / 2.0 - 4.0, theme::WHITE);
+
+        let chip = super::title_accounts::chip_width(c, &name);
+        let more_right = w - inset - chip - 8.0;
+        let bx = more_right - 36.0;
+        let entrance = self.appear(ui, 0);
+        c.push_alpha(entrance);
+        ui.interactive = interactive && !self.accounts.is_open();
+        if self.style_menu_open {
+            c.round(bx, inset, 36.0, 36.0, 10.0, 0xFF26272D);
+        }
+        if shortcut(ui, c, "home:more", bx, inset, 36.0, theme::I_ELLIPSIS, &tr("native.title.more", "More")) {
+            self.style_menu_open = !self.style_menu_open;
+        }
+        ui.interactive = interactive && !self.accounts.is_open() && !self.style_menu_open;
+        for (i, (id, label, icon, act)) in [
+            ("home:settings", tr("native.settings", "Native settings"), theme::I_SETTINGS, TitleAct::MenuTab(super::menu::TAB_SETTINGS)),
+            ("home:wardrobe", tr("native.wardrobe", "Wardrobe"), theme::I_NAV_LOCKER, TitleAct::MenuTab(super::menu::TAB_LOCKER)),
+            ("home:relay", tr("native.relay", "Relay"), theme::I_MESSAGE, TitleAct::Relay),
+        ].into_iter().enumerate() {
+            let x = bx - (i + 1) as f32 * 44.0;
+            if x < 12.0 || (i > 0 && x < 96.0) { continue; }
+            if shortcut(ui, c, id, x, inset, 36.0, icon, &label) {
+                action = Some(act);
+            }
+            if id == "home:relay" && relay::unread_total() > 0 {
+                badge(c, x + 40.0, inset + 3.0, relay::unread_total());
+            }
         }
         c.pop_alpha();
-        act
+        ui.interactive = interactive && !self.accounts.is_open();
+        if self.style_menu_open && let Some(act) = self.more_menu(ui, c, more_right, inset + 44.0) {
+            action = Some(act);
+        }
+        ui.interactive = interactive && !self.style_menu_open;
+        if let Some(grant) = self.accounts.draw(ui, c, w - inset, inset, &name, entrance) {
+            action = Some(TitleAct::SwitchAccount(grant));
+        }
+        ui.interactive = interactive;
+        action
     }
 
-    /// A menu row: dark glass, the icon and the name on the left, an arrow on the right when hovered.
     #[allow(clippy::too_many_arguments)]
-    fn list_row(&self, ui: &mut Ui, c: &mut Canvas, index: usize, id: &str, x: f32, y: f32, w: f32, h: f32, label: &str, icon: u32, enabled: bool) -> bool {
-        let e = self.appear(ui, index);
-        c.push_alpha(e * if enabled { 1.0 } else { 0.5 });
-        let y = y + (1.0 - e) * 10.0;
-        let was = ui.interactive;
-        ui.interactive = was && enabled;
-        let over = ui.hover(c, x, y, w, h) && enabled;
-        let click = ui.clicked(c, id, x, y, w, h) && enabled;
-        ui.interactive = was;
-        let hv = ui.anim_on(&format!("{id}#h"), over, 14.0);
-        let pr = ui.anim_on(&format!("{id}#p"), ui.is_pressing(id), 20.0);
-        if over {
-            ui.cursor_hand = true;
-        }
-        let r = 12.0;
-        c.round(x, y, w, h, r, theme::mix(theme::mix(0xA60A0B0E, 0xCC14161B, hv), 0xD91B1E25, pr));
-        c.outline(x, y, w, h, r, 1.0, theme::mix(0x1FFFFFFF, 0x38FFFFFF, hv));
-        c.round(x + 9.0, y + (h - 28.0) / 2.0, 28.0, 28.0, 8.0, theme::mix(0x14FFFFFF, 0x24FFFFFF, hv));
-        c.icon(icon, 14.0, x + 23.0, y + h / 2.0, theme::mix(0xD9FFFFFF, 0xFFFFFFFF, hv));
-        let lh = c.line_height(font::SEMIBOLD, 14.0);
-        let text = c.ellipsize(font::SEMIBOLD, 14.0, label, w - 60.0);
-        c.text(font::SEMIBOLD, 14.0, &text, x + 46.0, y + (h - lh) / 2.0, theme::mix(0xE6FFFFFF, 0xFFFFFFFF, hv));
-        if hv > 0.01 && w > 150.0 {
-            c.icon(theme::I_CHEVRON_RIGHT, 13.0, x + w - 20.0 + hv * 2.0, y + h / 2.0, theme::alpha(0x99FFFFFF, hv));
-        }
+    fn home_button(&self, ui: &mut Ui, c: &mut Canvas, mut rect: [f32; 4], index: usize, id: &str, label: &str, icon: u32, primary: bool, enabled: bool) -> bool {
+        let t = self.appear(ui, index);
+        rect[1] += (1.0 - t) * 14.0;
+        c.push_alpha(t * if enabled { 1.0 } else { 0.5 });
+        let interactive = ui.interactive;
+        ui.interactive &= enabled;
+        let click = flat(ui, c, id, rect, label, icon, primary, false);
+        ui.interactive = interactive;
         c.pop_alpha();
         click
+    }
+
+    fn more_menu(&mut self, ui: &mut Ui, c: &mut Canvas, right: f32, y: f32) -> Option<TitleAct> {
+        let rows = [
+            ("screens", tr("native.screens", "Screens"), theme::I_LAYOUT, TitleAct::MenuTab(super::menu::TAB_SETTINGS)),
+            ("guide", tr("native.title.replay_guide", "Replay the guide"), theme::I_PALETTE, TitleAct::ReplayGuide),
+            ("simple", tr("native.screens.simple", "Simple title"), theme::I_LAYERS, TitleAct::SetStyle("simple".into())),
+            ("vanilla", tr("native.screens.vanilla", "Vanilla screen"), theme::I_GAMEPAD, TitleAct::Classic),
+            ("quit", tr("menu.quit", "Quit Game"), theme::I_POWER, TitleAct::Quit),
+        ];
+        let width = right.min(232.0).max(110.0);
+        let x = right - width;
+        let height = 16.0 + rows.len() as f32 * 35.0;
+        if ui.interactive && ui.pressed && !ui.hover(c, x, y, width, height) && !ui.hover(c, right - 36.0, y - 44.0, 36.0, 36.0) {
+            self.style_menu_open = false;
+            ui.interactive = false;
+            return None;
+        }
+        c.round(x, y, width, height, 13.0, theme::surface());
+        c.outline(x, y, width, height, 13.0, 1.0, theme::hairline_strong());
+        for (i, (id, name, icon, act)) in rows.into_iter().enumerate() {
+            if ui.button(c, &format!("home:more:{id}"), x + 6.0, y + 8.0 + i as f32 * 35.0, width - 12.0, 32.0, &name, icon, ui::BTN_GHOST) {
+                self.style_menu_open = false;
+                return Some(act);
+            }
+        }
+        None
     }
 
     /// "3 friends online" with their faces; true when clicked. Right-aligned to `right`.

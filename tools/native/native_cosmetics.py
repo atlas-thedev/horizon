@@ -44,6 +44,12 @@ shutil.copyfile(native / 'packaging/native/native_cosmetics.rs', native_file)
 if sources == CLIENT / 'game':
     patch(CLIENT / 'game.rs', 'mod cosmetics;\n', 'mod cosmetics;\nmod native_cosmetics;\n')
 
+# Player Info arrives before a nearby model is rendered. Start loading equipped items there.
+patch(CLIENT / 'game/remote.rs',
+      '                horizon_client::native_skins::apply(&mut entries, players)\n',
+      '                crate::game::native_cosmetics::preload_equipped(&players);\n'
+      '                horizon_client::native_skins::apply(&mut entries, players)\n')
+
 # Items made in code (an NCM model) rather than read from a file: `Item` keeps private fields (its animated parts),
 # so it gets a constructor that finds them, and its top, as `parse` does.
 patch(root / 'crates/horizon-cosmetics/src/item.rs',

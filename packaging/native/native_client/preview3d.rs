@@ -203,6 +203,18 @@ fn image_of(url: Option<&str>) -> Option<Arc<Image>> {
     }
 }
 
+pub(super) fn preload_equipped(locker: &Locker) {
+    if let Some(cape) = wardrobe::item(locker, locker.equipped.as_deref()) {
+        let _ = image_of(cape.still_url.as_deref());
+        let _ = image_of(cape.strip_url.as_deref());
+    }
+    for id in locker.wearing.values() {
+        if let Some(item) = wardrobe::item(locker, Some(id)) {
+            let _ = cosmetic(locker, &item);
+        }
+    }
+}
+
 struct CapeFrame {
     texture: Arc<Image>,
     frames: u32,
@@ -226,8 +238,9 @@ struct Cosmetic {
 }
 
 fn cosmetic(locker: &Locker, item: &Item) -> Option<Cosmetic> {
+    let texture = image_of(wardrobe::texture_url(locker, item).as_deref());
     let model = super::super::native_cosmetics::preview_model(&wardrobe::base(), &item.model_hash()?)?;
-    let texture = image_of(wardrobe::texture_url(locker, item).as_deref())?;
+    let texture = texture?;
     let side = locker.sides.get(item.group()).copied().unwrap_or(0).clamp(0, 2) as u8;
     Some(Cosmetic { model, texture, side })
 }

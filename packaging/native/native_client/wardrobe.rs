@@ -339,8 +339,16 @@ pub fn refresh(force: bool) {
         let _io = io_lock();
         let api = net::api();
         let result = (|| -> Result<(), HttpError> {
-            let catalog = net::get_json(&format!("{api}/v1/store/catalog"), None)?;
-            let items: Vec<Item> = catalog
+            let ticket = net::ticket().filter(|_| net::signed_in());
+            let (catalog, me) = std::thread::scope(|scope| {
+                let api = &api;
+                let profile = ticket.as_deref().map(|ticket| {
+                    scope.spawn(move || net::get_json(&format!("{api}/v1/store/me"), Some(ticket)))
+                });
+                let catalog = net::get_json(&format!("{api}/v1/store/catalog"), None);
+                (catalog, profile.map(|worker| worker.join().expect("locker request panicked")))
+            });
+            let items: Vec<Item> = catalog?
                 .get("items")
                 .and_then(Value::as_array)
                 .into_iter()
@@ -348,21 +356,22 @@ pub fn refresh(force: bool) {
                 .filter(|e| wearable(e))
                 .map(parse_item)
                 .collect();
-            lock().catalog = items;
-            let Some(ticket) = net::ticket().filter(|_| net::signed_in()) else {
-                // Guest, expired or still checking: the menu shows why and retries.
-                lock().state = State::NoAccount;
-                return Ok(());
-            };
-            let me = net::get_json(&format!("{api}/v1/store/me"), Some(&ticket))?;
-            if net::generation() != gen_at_start || net::ticket().as_deref() != Some(ticket.as_str()) {
+            if net::generation() != gen_at_start || net::ticket().filter(|_| net::signed_in()) != ticket {
                 return Ok(());
             }
             let mut l = lock();
-            apply(&mut l, &me);
+            l.catalog = items;
+            let Some(me) = me else {
+                l.state = State::NoAccount;
+                return Ok(());
+            };
+            apply(&mut l, &me?);
             l.loaded_at = Some(Instant::now());
             l.error = None;
             l.state = State::Ready;
+            let equipped = l.clone();
+            drop(l);
+            super::preview3d::preload_equipped(&equipped);
             Ok(())
         })();
         if let Err(e) = result {

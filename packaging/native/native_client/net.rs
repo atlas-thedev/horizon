@@ -523,7 +523,8 @@ fn texture_file(url: &str) -> Option<(PathBuf, String)> {
     // Only Native's content-addressed endpoint promises that the URL is a byte hash;
     // Mojang and other image URLs can also end in a 64-character identifier.
     if !url.contains("/csl/textures/") { return None; }
-    let hash = url.split('?').next()?.rsplit('/').next()?;
+    let name = url.split('?').next()?.rsplit('/').next()?;
+    let hash = name.strip_suffix(".png").unwrap_or(name);
     if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { return None; }
     let dir = texture_dir()?;
     Some((dir.join(format!("{hash}.png")), hash.to_owned()))
@@ -576,9 +577,15 @@ fn image_bytes(url: &str, limit: u64) -> Option<Vec<u8>> {
     let bytes = finish(image_agent().get(&cdn_url(url)).call(), limit).ok()?;
     if let Some((path, hash)) = cached {
         if !valid(&bytes, &hash) { return None; }
-        if !path.exists() {
-            if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
-            let _ = std::fs::write(path, &bytes);
+        if !path.exists() && let Some(parent) = path.parent() {
+            static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
+            let serial = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+            let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), serial));
+            if std::fs::create_dir_all(parent).is_ok() {
+                if std::fs::write(&tmp, &bytes).is_err() || std::fs::rename(&tmp, &path).is_err() {
+                    let _ = std::fs::remove_file(tmp);
+                }
+            }
         }
     }
     Some(bytes)
