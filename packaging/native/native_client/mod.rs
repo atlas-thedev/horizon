@@ -155,6 +155,8 @@ struct State {
     world_create: world_create::WorldCreate,
     /// The chat to open the Relay screen on (from a toast).
     relay_select: Option<String>,
+    /// Server address queued to connect once the title screen is reached (Join Friend / Party Warp).
+    pending_connect: Option<String>,
     toasts: toasts::Toasts,
 }
 
@@ -214,6 +216,7 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
             servers_classic: false,
             world_create: world_create::WorldCreate::default(),
             relay_select: None,
+            pending_connect: None,
             toasts: toasts::Toasts::default(),
             }
         });
@@ -335,13 +338,14 @@ impl Game<'_> {
         // Held now, plus anything pressed since the last frame (a quick tap released before this frame).
         let keys_now: std::collections::HashSet<i32> = state.held.union(&state.tapped).copied().collect();
         state.tapped.clear();
-        GameView {
-            vitals,
-            focused: self.focused,
-            idle_ms: self.last_input.elapsed().as_secs_f64() * 1000.0,
-            keys_down: keys_now.iter().copied().collect(),
-            sprint_toggled: self.toggles.is_down(1),
-            sneak_toggled: self.toggles.is_down(0),
+            let tw_now = native_ui::tweaks::get();
+            GameView {
+                vitals,
+                focused: self.focused,
+                idle_ms: self.last_input.elapsed().as_secs_f64() * 1000.0,
+                keys_down: keys_now.iter().copied().collect(),
+                sprint_toggled: (tw_now.toggle_sprint || self.settings.toggle_sprint) && self.toggles.is_down(1),
+                sneak_toggled: (tw_now.toggle_sneak || self.settings.toggle_crouch) && self.toggles.is_down(0),
             target_living: in_world && self.crosshair_living() == Some(true),
             reach: if in_world { self.native_reach() } else { None },
             cooldowns: if in_world && state.modules.enabled("cooldowns") { self.native_cooldowns() } else { Vec::new() },
@@ -520,24 +524,35 @@ impl Game<'_> {
             );
             let discord_off = state.modules.get("discord-rpc").is_some_and(|m| !m.state.enabled);
             native_ui::tweaks::set(|t| t.discord_off = discord_off);
+            let hide_server = state.modules.get("discord-rpc").is_some_and(|m| m.state.bool("hideserver"));
+            voice::set_local_ign(&local);
+            horizon_client::discord_presence::native_set_world_info(
+                if g.in_world { self.server_address().map(str::to_owned) } else { None },
+                Some("26.3".to_owned()),
+                state.cfg.share_activity,
+                hide_server,
+            );
             let custom_pause = state.cfg.custom_pause;
             native_ui::tweaks::set(|t| t.custom_pause = custom_pause);
             extra_modules::tick(g.in_world);
-            // Toggle Sprint hands the game's own toggle options its choice, and puts them back when it is off.
+            // Toggle Sprint hooks directly into mapped_key / track_toggle_screens without mutating options.txt.
+            // When the module turns sprint or sneak toggle off, release any latched toggle state cleanly.
             let tw = native_ui::tweaks::get();
-            match (tw.toggle_sprint || tw.toggle_sneak, state.toggles_before) {
-                (true, None) => state.toggles_before = Some((self.settings.toggle_sprint, self.settings.toggle_crouch)),
-                (false, Some((sprint, crouch))) => {
-                    self.settings.toggle_sprint = sprint;
-                    self.settings.toggle_crouch = crouch;
-                    state.toggles_before = None;
+            let (was_sprint, was_sneak) = state.toggles_before.unwrap_or((false, false));
+            if was_sprint && !tw.toggle_sprint {
+                self.toggles.0[1].reset();
+                let _ = self.toggles.0[1].should_restore_state_on_screen_closed(false);
+                self.sync_toggle(1);
+                if let Some(player) = &mut self.player {
+                    player.sprinting = false;
                 }
-                _ => {}
             }
-            if let Some((sprint, crouch)) = state.toggles_before {
-                self.settings.toggle_sprint = tw.toggle_sprint || sprint;
-                self.settings.toggle_crouch = tw.toggle_sneak || crouch;
+            if was_sneak && !tw.toggle_sneak {
+                self.toggles.0[0].reset();
+                let _ = self.toggles.0[0].should_restore_state_on_screen_closed(false);
+                self.sync_toggle(0);
             }
+            state.toggles_before = Some((tw.toggle_sprint, tw.toggle_sneak));
             // Freelook: behind the player while it looks around, and back to first person after, but only when the view
             // is still the one Freelook chose (a camera picked with F5 meanwhile stays).
             {
@@ -555,6 +570,10 @@ impl Game<'_> {
             let mut action = menu::Action::None;
             let mut copied = None;
             let mut pause_action = pause_view::PauseAction::None;
+            if let Some(warp) = relay::take_party_warp() {
+                state.pending_connect = Some(warp.address);
+                pause_action = pause_view::PauseAction::Leave;
+            }
             if !g.hud_allowed && !open && !paused {
                 state.events.clear();
                 state.was_open = false;
@@ -630,8 +649,14 @@ impl Game<'_> {
                 } else if state.emote_wheel.open {
                     if state.emote_wheel.draw(&mut state.ui, c) { action = menu::Action::Close; }
                 } else if state.relay_open {
-                    if state.relay.draw(&mut state.ui, c, &mut state.cfg, g.in_world) == relay_view::RelayAction::Close {
-                        action = menu::Action::Close;
+                    match state.relay.draw(&mut state.ui, c, &mut state.cfg, g.in_world) {
+                        relay_view::RelayAction::Close => action = menu::Action::Close,
+                        relay_view::RelayAction::Join(addr) => {
+                            state.pending_connect = Some(addr);
+                            action = menu::Action::Close;
+                            pause_action = pause_view::PauseAction::Leave;
+                        }
+                        relay_view::RelayAction::None => {}
                     }
                 } else if state.editing {
                     action = state.editor.draw(&mut state.ui, c, &mut state.modules, &g, g.in_world);
@@ -1505,6 +1530,41 @@ pub(super) fn native_title_frame(
     let clip = if wants_clip { clipboard.get() } else { String::new() };
     let copied = with_state(|state| {
         state.theme_sync.tick(&mut state.cfg);
+        voice::set_local_ign(player);
+        horizon_client::discord_presence::native_set_world_info(
+            None,
+            Some("26.3".to_owned()),
+            state.cfg.share_activity,
+            false,
+        );
+        // Keep Relay voice calls alive and incoming-call rings active on the title screen!
+        if voice::take_enable_request()
+            && let Some(m) = state.modules.get_mut("voice")
+            && !m.state.enabled
+        {
+            m.set_enabled(true);
+            state.modules.changed();
+        }
+        {
+            let keys_now: Vec<i32> = state.held.union(&state.tapped).copied().collect();
+            let mut tg = module::GameView::sample();
+            tg.sample = false;
+            tg.in_world = false;
+            tg.playing = false;
+            tg.keys_down = keys_now;
+            if let Some(m) = state.modules.get_mut("voice") {
+                if m.state.enabled {
+                    m.behaviour.frame(&m.state, &tg);
+                }
+            }
+        }
+        if let Some(warp) = relay::take_party_warp() {
+            state.pending_connect = Some(warp.address);
+        }
+        if let Some(addr) = state.pending_connect.take() {
+            state.title_overlay = 0;
+            state.title_pending = Some(title_view::TitleAct::Join(addr));
+        }
         let fb = [(batch.width * batch.scale) as u32, (batch.height * batch.scale) as u32];
         let scale = native_ui::brand::title_scale(fb) * state.cfg.scale;
         let c = &mut state.canvas;
@@ -1589,11 +1649,14 @@ pub(super) fn native_title_frame(
                     other => deferred = Some(other),
                 }
             }
-            2 => {
-                if state.relay.draw(&mut state.ui, c, &mut state.cfg, false) == relay_view::RelayAction::Close {
+            2 => match state.relay.draw(&mut state.ui, c, &mut state.cfg, false) {
+                relay_view::RelayAction::Close => state.title_overlay = 0,
+                relay_view::RelayAction::Join(addr) => {
                     state.title_overlay = 0;
+                    state.title_pending = Some(title_view::TitleAct::Join(addr));
                 }
-            }
+                relay_view::RelayAction::None => {}
+            },
             3 => {
                 let g = module::GameView::sample();
                 match state.editor.draw(&mut state.ui, c, &mut state.modules, &g, false) {
@@ -1654,6 +1717,13 @@ pub(super) fn native_title_frame(
                 None
             };
             paint_startup_reveal(c, progress, target);
+        }
+        {
+            let now_ms = relay::now_ms();
+            let viewing = if overlay == 2 { relay::snapshot().viewing } else { None };
+            state.toasts.take(state.cfg.notifications, viewing.as_deref(), now_ms);
+            let key = keys::name(state.cfg.relay_key);
+            state.toasts.draw(c, &key, now_ms);
         }
         state.ui.tooltips(c);
         state.ui.end();
@@ -1968,6 +2038,13 @@ pub(super) fn native_title_event(event: &WindowEvent, modifiers: winit::keyboard
             }
             let Some(glfw) = keys::glfw(code) else { return true };
             let pressed = key.state == ElementState::Pressed;
+            // Answer/decline Relay calls (V/N) and mute/deafen on the title screen when no text field is focused.
+            if pressed && !key.repeat && !modifiers.control_key() && !modifiers.alt_key() && !modifiers.super_key() {
+                let unfocused = with_state(|s| s.ui.focus.is_none());
+                if unfocused && voice_key(glfw) {
+                    return true;
+                }
+            }
             let mods = if modifiers.shift_key() { ui::MOD_SHIFT } else { 0 }
                 | if modifiers.control_key() { ui::MOD_CONTROL } else { 0 }
                 | if modifiers.alt_key() { ui::MOD_ALT } else { 0 }

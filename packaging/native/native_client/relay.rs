@@ -37,6 +37,7 @@ pub struct Friend {
     pub activity: String,
     pub server_address: String,
     pub minecraft_version: Option<String>,
+    pub edition: Option<String>,
     pub skin: Option<String>,
     pub online: bool,
     pub unread: i32,
@@ -339,6 +340,9 @@ struct Shared {
     created_group_key: Option<String>,
     disk_loaded_account: Option<String>,
     disk_hydrated: HashSet<String>,
+    party: Option<Party>,
+    party_invites: Vec<PartyInvite>,
+    pending_warp: Option<PartyWarp>,
 }
 
 fn shared() -> &'static Mutex<Shared> {
@@ -377,12 +381,45 @@ fn shared() -> &'static Mutex<Shared> {
             created_group_key: None,
             disk_loaded_account: None,
             disk_hydrated: HashSet::new(),
+            party: None,
+            party_invites: Vec::new(),
+            pending_warp: None,
         })
     })
 }
 
 fn lock() -> MutexGuard<'static, Shared> {
     shared().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartyMember {
+    pub id: String,
+    pub name: String,
+    pub leader: bool,
+    pub edition: Option<String>,
+    pub server_address: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Party {
+    pub id: String,
+    pub leader_id: String,
+    pub voice_room: String,
+    pub members: Vec<PartyMember>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartyInvite {
+    pub party_id: String,
+    pub from_id: String,
+    pub from_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartyWarp {
+    pub from_name: String,
+    pub address: String,
 }
 
 /// What the UI draws from: friends, groups, requests and the connection, copied under one short lock.
@@ -407,6 +444,8 @@ pub struct Snapshot {
     pub groups_loaded: bool,
     pub friends_loaded: bool,
     pub viewing: Option<String>,
+    pub party: Option<Party>,
+    pub party_invites: Vec<PartyInvite>,
 }
 
 pub fn snapshot() -> Snapshot {
@@ -431,7 +470,133 @@ pub fn snapshot() -> Snapshot {
         groups_loaded: s.groups_loaded,
         friends_loaded: s.friends_loaded,
         viewing: s.viewing.clone(),
+        party: s.party.clone(),
+        party_invites: s.party_invites.clone(),
     }
+}
+
+pub fn take_party_warp() -> Option<PartyWarp> {
+    lock().pending_warp.take()
+}
+
+fn parse_party(v: &Value) -> Option<Party> {
+    let id = str_of(v, "id")?;
+    let leader_id = str_of(v, "leaderId").unwrap_or_default();
+    let voice_room = str_of(v, "voiceRoom").unwrap_or_else(|| format!("p:{id}"));
+    let members = v
+        .get("members")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    Some(PartyMember {
+                        id: str_of(m, "id")?,
+                        name: str_of(m, "name").unwrap_or_default(),
+                        leader: bool_of(m, "leader"),
+                        edition: str_of(m, "edition"),
+                        server_address: str_of(m, "serverAddress"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Party { id, leader_id, voice_room, members })
+}
+
+pub fn refresh_party() {
+    spawn(|| {
+        let Ok(res) = get("/v1/party/me") else { return };
+        let mut s = lock();
+        s.party = res.get("party").and_then(parse_party);
+        s.party_invites = res
+            .get("invites")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|i| {
+                        Some(PartyInvite {
+                            party_id: str_of(i, "partyId")?,
+                            from_id: str_of(i, "fromId").unwrap_or_default(),
+                            from_name: str_of(i, "fromName").unwrap_or_else(|| "Friend".to_owned()),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    });
+}
+
+pub fn party_create() {
+    spawn(|| match post("/v1/party/create", &json!({})) {
+        Ok(res) => {
+            let mut s = lock();
+            s.party = res.get("party").and_then(parse_party);
+            s.note = Some(("Party created.".to_owned(), false, Instant::now()));
+        }
+        Err(e) => set_note(&error_text(e), true),
+    });
+}
+
+pub fn party_invite(target_id: &str) {
+    let target = target_id.to_owned();
+    spawn(move || match post("/v1/party/invite", &json!({ "targetId": target })) {
+        Ok(res) => {
+            let mut s = lock();
+            if let Some(p) = res.get("party").and_then(parse_party) {
+                s.party = Some(p);
+            }
+            s.note = Some(("Party invite sent.".to_owned(), false, Instant::now()));
+        }
+        Err(e) => set_note(&error_text(e), true),
+    });
+}
+
+pub fn party_accept(party_id: &str) {
+    let pid = party_id.to_owned();
+    spawn(move || match post("/v1/party/accept", &json!({ "partyId": pid })) {
+        Ok(res) => {
+            let mut s = lock();
+            s.party = res.get("party").and_then(parse_party);
+            s.party_invites.retain(|i| i.party_id != pid);
+            s.note = Some(("Joined party.".to_owned(), false, Instant::now()));
+        }
+        Err(e) => set_note(&error_text(e), true),
+    });
+}
+
+pub fn party_decline(party_id: &str) {
+    let pid = party_id.to_owned();
+    lock().party_invites.retain(|i| i.party_id != pid);
+    spawn(move || {
+        let _ = post("/v1/party/decline", &json!({ "partyId": pid }));
+    });
+}
+
+pub fn party_leave() {
+    spawn(|| match post("/v1/party/leave", &json!({})) {
+        Ok(_) => {
+            let mut s = lock();
+            s.party = None;
+            s.note = Some(("Left party.".to_owned(), false, Instant::now()));
+        }
+        Err(e) => set_note(&error_text(e), true),
+    });
+}
+
+pub fn party_warp(address: Option<String>) {
+    spawn(move || {
+        let mut body = json!({ "edition": "rust" });
+        if let Some(addr) = address.filter(|a| !a.is_empty()) {
+            body["address"] = json!(addr);
+        }
+        match post("/v1/party/warp", &body) {
+            Ok(res) => {
+                let n = int_of(&res, "warped");
+                set_note(&format!("Warped {n} party member{}.", if n == 1 { "" } else { "s" }), false);
+            }
+            Err(e) => set_note(&error_text(e), true),
+        }
+    });
 }
 
 /// Starts Relay (idempotent). It always runs: it waits for a sign-in, so a ticket that arrives (or comes back)
@@ -732,7 +897,7 @@ fn error_text(e: &HttpError, fallback: &str) -> String {
 }
 
 /// Standard base64 with padding.
-fn base64(bytes: &[u8]) -> String {
+pub fn base64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -1656,6 +1821,7 @@ fn load_friends() {
                         activity: str_of(f, "activity").unwrap_or_default(),
                         server_address: str_of(f, "serverAddress").unwrap_or_default(),
                         minecraft_version: str_of(f, "minecraftVersion"),
+                        edition: str_of(f, "edition"),
                         skin: skin_ref(str_of(f, "skin"), str_of(f, "mcUuid")),
                         online: bool_of(f, "online"),
                         unread,
@@ -1761,6 +1927,7 @@ fn prefetch(key: &str) {
 
 /// Clears cached identity, friends and groups when switching accounts in-game.
 pub fn reset_for_account_switch() {
+    super::voice::leave_call();
     let mut s = lock();
     s.me_id = None;
     s.me_name = None;
@@ -1770,6 +1937,9 @@ pub fn reset_for_account_switch() {
     s.received.clear();
     s.sent.clear();
     s.blocked.clear();
+    s.party = None;
+    s.party_invites.clear();
+    s.pending_warp = None;
     s.requests = 0;
     s.friends_loaded = false;
     s.groups_loaded = false;
@@ -1870,6 +2040,7 @@ fn handle(kind: &str, p: &Value) {
         "hello" => {
             lock().link = Link::Online;
             refresh();
+            refresh_party();
             super::voice::refresh_calls();
             let reopen: Vec<String> = {
                 let s = lock();
@@ -1881,6 +2052,42 @@ fn handle(kind: &str, p: &Value) {
         }
         // Nearby players' emotes, pushed live so they start without waiting for a poll.
         "voice:state" | "voice:ring" | "voice:ring-end" | "voice:declined" | "voice:ended" => super::voice::on_event(kind, p),
+        "party:update" => {
+            let mut s = lock();
+            s.party = p.get("party").and_then(parse_party);
+        }
+        "party:disband" => {
+            let mut s = lock();
+            s.party = None;
+        }
+        "party:invite" => {
+            if let Some(party_id) = str_of(p, "partyId") {
+                let from_id = str_of(p, "fromId").unwrap_or_default();
+                let from_name = str_of(p, "fromName").unwrap_or_else(|| "Friend".to_owned());
+                let mut s = lock();
+                s.party_invites.retain(|i| i.party_id != party_id);
+                s.party_invites.push(PartyInvite { party_id, from_id, from_name: from_name.clone() });
+                s.notices.push_back(Notice {
+                    conv_key: None,
+                    title: format!("{from_name} invited you to a party"),
+                    body: "Open Relay to accept or decline".to_owned(),
+                    skin: None,
+                });
+            }
+        }
+        "party:warp" => {
+            if let Some(address) = str_of(p, "address").filter(|a| !a.is_empty()) {
+                let from_name = str_of(p, "fromName").unwrap_or_else(|| "Party leader".to_owned());
+                let mut s = lock();
+                s.pending_warp = Some(PartyWarp { from_name: from_name.clone(), address: address.clone() });
+                s.notices.push_back(Notice {
+                    conv_key: None,
+                    title: format!("Party Warp from {from_name}"),
+                    body: format!("Connecting to {address}"),
+                    skin: None,
+                });
+            }
+        }
         "emote:play" => horizon_client::native_emotes::pushed_play(p),
         "emote:stop" => horizon_client::native_emotes::pushed_stop(p),
         "marker:place" => super::markers_module::on_remote_place(p),
@@ -2262,6 +2469,7 @@ fn ensure_disk_loaded() {
                     activity: String::new(),
                     server_address: String::new(),
                     minecraft_version: None,
+                    edition: None,
                     skin: str_of(f, "skin"),
                     online: false,
                     unread: int_of(f, "unread") as i32,

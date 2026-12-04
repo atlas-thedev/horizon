@@ -24,6 +24,10 @@ struct NativeShared {
     stop: bool,
     started: bool,
     account: Option<String>,
+    server_address: Option<String>,
+    mc_version: Option<String>,
+    share_activity: bool,
+    hide_server: bool,
 }
 
 static NATIVE: std::sync::Mutex<NativeShared> = std::sync::Mutex::new(NativeShared {
@@ -31,6 +35,10 @@ static NATIVE: std::sync::Mutex<NativeShared> = std::sync::Mutex::new(NativeShar
     stop: false,
     started: false,
     account: None,
+    server_address: None,
+    mc_version: None,
+    share_activity: true,
+    hide_server: false,
 });
 static NATIVE_WAKE: std::sync::Condvar = std::sync::Condvar::new();
 
@@ -71,6 +79,27 @@ pub fn native_set(status: Status) {
     let mut shared = native_lock();
     if shared.status != status {
         shared.status = status;
+        NATIVE_WAKE.notify_all();
+    }
+}
+
+/// Updates the active server address, version, and privacy toggles for Relay presence & Markers.
+pub fn native_set_world_info(
+    server_address: Option<String>,
+    mc_version: Option<String>,
+    share_activity: bool,
+    hide_server: bool,
+) {
+    let mut shared = native_lock();
+    let changed = shared.server_address != server_address
+        || shared.mc_version != mc_version
+        || shared.share_activity != share_activity
+        || shared.hide_server != hide_server;
+    if changed {
+        shared.server_address = server_address;
+        shared.mc_version = mc_version;
+        shared.share_activity = share_activity;
+        shared.hide_server = hide_server;
         NATIVE_WAKE.notify_all();
     }
 }
@@ -181,30 +210,55 @@ fn native_verify(session: &NativeSession) -> Result<String, bool> {
     }
 }
 
-fn native_activity(status: Status) -> (Option<&'static str>, bool) {
+fn native_activity(status: Status, server: Option<&str>, hide_server: bool) -> (Option<String>, bool) {
     match status {
         Status::Off => (None, false),
-        Status::Menus => (Some("In the menus"), false),
+        Status::Menus => (Some("In-game: Menus".to_owned()), true),
         Status::World { play, .. } => (
             Some(match play {
-                Play::Singleplayer => "Playing singleplayer",
-                Play::Multiplayer => "Playing multiplayer",
-                Play::Hosting { .. } => "Hosting a world",
+                Play::Singleplayer => "In-game: Singleplayer".to_owned(),
+                Play::Multiplayer => match server.filter(|s| !s.is_empty() && !hide_server) {
+                    Some(addr) => format!("In-game: {addr}"),
+                    None => "In-game: Multiplayer".to_owned(),
+                },
+                Play::Hosting { .. } => "In-game: Singleplayer".to_owned(),
             }),
             true,
         ),
     }
 }
 
-fn native_push(session: &NativeSession, status: Status) -> bool {
-    let (activity, in_game) = native_activity(status);
+fn native_push(
+    session: &NativeSession,
+    status: Status,
+    server: Option<&str>,
+    version: Option<&str>,
+    share_activity: bool,
+    hide_server: bool,
+) -> bool {
+    let (activity, in_game) = if share_activity {
+        native_activity(status, server, hide_server)
+    } else {
+        (None, false)
+    };
     let mut body = serde_json::json!({
         "status": if in_game { "in-game" } else { "online" },
+        "edition": "rust",
     });
     body["activity"] = match activity {
-        Some(text) => serde_json::Value::String(text.to_string()),
+        Some(text) => serde_json::Value::String(text),
         None => serde_json::Value::Null,
     };
+    if in_game {
+        if let Some(v) = version.filter(|s| !s.is_empty()) {
+            body["version"] = serde_json::Value::String(v.to_owned());
+        }
+        if matches!(status, Status::World { play: Play::Multiplayer }) && !hide_server {
+            if let Some(addr) = server.filter(|s| !s.is_empty()) {
+                body["serverAddress"] = serde_json::Value::String(addr.to_owned());
+            }
+        }
+    }
     let request = native_agent()
         .post(&format!("{}/v1/mod/presence", session.api))
         .set("Authorization", &format!("Bearer {}", session.ticket))
@@ -220,12 +274,19 @@ fn native_run() {
     let mut next_session = std::time::Instant::now();
     let mut next_verify = std::time::Instant::now();
     let mut next_push = std::time::Instant::now();
-    let mut pushed: Option<Status> = None;
+    let mut pushed: Option<(Status, Option<String>, Option<String>, bool, bool)> = None;
 
     loop {
-        let (stop, status) = {
+        let (stop, status, server, version, share_activity, hide_server) = {
             let shared = native_lock();
-            (shared.stop, shared.status)
+            (
+                shared.stop,
+                shared.status,
+                shared.server_address.clone(),
+                shared.mc_version.clone(),
+                shared.share_activity,
+                shared.hide_server,
+            )
         };
         if stop {
             break;
@@ -272,9 +333,10 @@ fn native_run() {
                 }
                 next_verify = now + VERIFY_EVERY;
             }
-            if verified.is_some() && !rejected && (pushed != Some(status) || now >= next_push) {
-                if native_push(found, status) {
-                    pushed = Some(status);
+            let key = (status, server.clone(), version.clone(), share_activity, hide_server);
+            if verified.is_some() && !rejected && (pushed.as_ref() != Some(&key) || now >= next_push) {
+                if native_push(found, status, server.as_deref(), version.as_deref(), share_activity, hide_server) {
+                    pushed = Some(key);
                 }
                 next_push = now + PRESENCE_EVERY;
             }
@@ -284,7 +346,7 @@ fn native_run() {
     }
 
     if let (Some(found), Some(_)) = (session.as_ref(), verified.as_ref()) {
-        let _ = native_push(found, Status::Off);
+        let _ = native_push(found, Status::Off, None, None, false, true);
     }
 }
 

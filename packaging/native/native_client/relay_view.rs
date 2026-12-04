@@ -24,6 +24,7 @@ pub const HOME_TABS: [&str; 4] = ["Online", "All", "Pending", "Blocked"];
 pub enum RelayAction {
     None,
     Close,
+    Join(String),
 }
 
 pub struct RelayView {
@@ -105,6 +106,7 @@ pub struct RelayView {
     pub(super) shots_open: bool,
     pub(super) shots: std::sync::Arc<std::sync::Mutex<Option<Vec<(std::path::PathBuf, i64)>>>>,
     pub(super) shot_thumbs: std::sync::Arc<std::sync::Mutex<HashMap<String, std::sync::Arc<horizon_client::native_ui::Image>>>>,
+    pub(super) pending_join: Option<String>,
 }
 
 /// A picture waiting in the composer (pasted or picked from the screenshots).
@@ -209,6 +211,7 @@ impl RelayView {
             shots_open: false,
             shots: Default::default(),
             shot_thumbs: Default::default(),
+            pending_join: None,
         }
     }
 
@@ -371,6 +374,9 @@ impl RelayView {
         }
         if self.viewer.is_some() {
             self.lightbox(ui, c, w_all, h_all);
+        }
+        if let Some(addr) = self.pending_join.take() {
+            action = RelayAction::Join(addr);
         }
         c.pop_alpha();
         action
@@ -829,6 +835,71 @@ impl RelayView {
         if self.armed.is_some() && ui.now - self.armed_at > 3000.0 {
             self.armed = None;
         }
+        // Party invite banners + active Party strip (cross-edition Java & Rust).
+        for inv in &snap.party_invites {
+            let bh = 44.0;
+            c.round(px, by, pw, bh, 10.0, theme::mix(theme::surface(), theme::accent(), 0.12));
+            c.outline(px, by, pw, bh, 10.0, 1.0, theme::alpha(theme::accent(), 0.45));
+            let label = c.ellipsize(font::SEMIBOLD, 12.5, &format!("{} invited you to a party", inv.from_name), pw - 190.0);
+            let lh = c.line_height(font::SEMIBOLD, 12.5);
+            c.text(font::SEMIBOLD, 12.5, &label, px + 14.0, by + (bh - lh) / 2.0, theme::text_strong());
+            if ui.button(c, &format!("relay:pinv:ok:{}", inv.party_id), px + pw - 166.0, by + 8.0, 76.0, 28.0, "Accept", 0, ui::BTN_PRIMARY) {
+                relay::party_accept(&inv.party_id);
+            }
+            if ui.button(c, &format!("relay:pinv:no:{}", inv.party_id), px + pw - 84.0, by + 8.0, 74.0, 28.0, "Decline", 0, ui::BTN_GLASS) {
+                relay::party_decline(&inv.party_id);
+            }
+            by += bh + 10.0;
+        }
+        if let Some(party) = &snap.party {
+            let ph = 52.0;
+            let is_leader = snap.me_id.as_deref() == Some(party.leader_id.as_str());
+            let in_pvoice = super::voice::in_call(&party.voice_room);
+            c.round(px, by, pw, ph, 11.0, theme::surface());
+            c.outline(px, by, pw, ph, 11.0, 1.0, theme::hairline_strong());
+            c.icon(theme::I_USERS, 16.0, px + 20.0, by + ph / 2.0, theme::accent());
+            let names: Vec<&str> = party.members.iter().map(|m| m.name.as_str()).collect();
+            let title = format!("Party ({}) \u{b7} {}", party.members.len(), names.join(", "));
+            let reserve = if is_leader { 244.0 } else { 164.0 };
+            let shown = c.ellipsize(font::SEMIBOLD, 12.5, &title, (pw - reserve).max(80.0));
+            let lh = c.line_height(font::SEMIBOLD, 12.5);
+            c.text(font::SEMIBOLD, 12.5, &shown, px + 36.0, by + (ph - lh) / 2.0, theme::text_strong());
+            let mut rbx = px + pw - 10.0;
+            rbx -= 68.0;
+            if ui.button(c, "relay:party:leave", rbx, by + 12.0, 68.0, 28.0, "Leave", 0, ui::BTN_GLASS) {
+                if in_pvoice {
+                    super::voice::leave_call();
+                }
+                relay::party_leave();
+            }
+            rbx -= 82.0;
+            let vlabel = if in_pvoice { "End Call" } else { "Call" };
+            let vstyle = if in_pvoice { ui::BTN_PRIMARY } else { ui::BTN_GLASS };
+            if ui.button(c, "relay:party:voice", rbx, by + 12.0, 76.0, 28.0, vlabel, theme::I_PHONE, vstyle) {
+                if in_pvoice {
+                    super::voice::leave_call();
+                } else {
+                    super::voice::join_call(&party.voice_room);
+                }
+            }
+            if is_leader {
+                rbx -= 78.0;
+                if ui.button(c, "relay:party:warp", rbx, by + 12.0, 72.0, 28.0, "Warp", theme::I_PLAY, ui::BTN_PRIMARY) {
+                    relay::party_warp(None);
+                }
+            }
+            by += ph + 12.0;
+        } else if self.home_tab <= 1 {
+            let ph = 38.0;
+            c.round(px, by, pw, ph, 10.0, theme::subtle());
+            c.outline(px, by, pw, ph, 10.0, 1.0, theme::hairline());
+            let lh = c.line_height(font::MEDIUM, 12.0);
+            c.text(font::MEDIUM, 12.0, "Play together across Java & Rust with Party Warp & Voice", px + 14.0, by + (ph - lh) / 2.0, theme::text_secondary());
+            if ui.button(c, "relay:party:create", px + pw - 114.0, by + 5.0, 106.0, 28.0, "Create Party", theme::I_USERS, ui::BTN_GLASS) {
+                relay::party_create();
+            }
+            by += ph + 12.0;
+        }
         let view_h = y + h - by;
         let off = self.home_scroll.begin(ui, c, x, by, w, view_h);
         let mut cy = by - off;
@@ -900,7 +971,9 @@ impl RelayView {
     fn friend_card(&mut self, ui: &mut Ui, c: &mut Canvas, f: &Friend, x: f32, y: f32, w: f32) {
         let ch = 68.0;
         let playing = f.online && !f.server_address.is_empty();
-        let actions_w = 3.0 * 38.0 + 18.0;
+        let join_w = if playing { 68.0 } else { 0.0 };
+        let invite_w = if f.online { 38.0 } else { 0.0 };
+        let actions_w = 3.0 * 38.0 + invite_w + join_w + 18.0;
         let mut click = ui.clicked(c, &format!("relay:fcard:{}", f.id), x, y, w - actions_w, ch);
         if ui.hover(c, x, y, w - actions_w, ch) {
             ui.cursor_hand = true;
@@ -954,6 +1027,18 @@ impl RelayView {
         bx -= 38.0;
         if ui.icon_button(c, &format!("relay:fcard:msg:{}", f.id), bx, bcy - 17.0, 34.0, theme::I_MESSAGE, Some("Message")) {
             click = true;
+        }
+        if f.online {
+            bx -= 38.0;
+            if ui.icon_button(c, &format!("relay:fcard:pinv:{}", f.id), bx, bcy - 17.0, 34.0, theme::I_USER_PLUS, Some("Invite to Party")) {
+                relay::party_invite(&f.id);
+            }
+        }
+        if playing {
+            bx -= 68.0;
+            if ui.button(c, &format!("relay:fcard:join:{}", f.id), bx, bcy - 15.0, 62.0, 30.0, "Join", theme::I_PLAY, ui::BTN_PRIMARY) {
+                self.pending_join = Some(f.server_address.clone());
+            }
         }
         if click {
             self.select(&format!("dm:{}", f.id));
@@ -1069,20 +1154,30 @@ impl RelayView {
                 let activity = if f.online { relay::nice_activity(&f.activity, &f.status) } else { None };
                 if let Some(act) = activity {
                     ty = heading(c, "Activity", x + pad, ty);
-                    let bh = if f.server_address.is_empty() { 59.0 } else { 82.0 };
+                    let bh = if f.server_address.is_empty() { 59.0 } else { 116.0 };
                     c.round(x + pad, ty, iw, bh, 12.0, theme::subtle());
                     c.outline(x + pad, ty, iw, bh, 12.0, 1.0, theme::hairline());
                     c.round(x + pad + 12.0, ty + 13.0, 32.0, 32.0, 8.0, theme::mix(theme::surface(), 0xFF749664, 0.22));
                     c.icon(if f.server_address.is_empty() { theme::I_PLAY } else { theme::I_SERVER }, 15.0, x + pad + 28.0, ty + 29.0, theme::ONLINE);
                     let title = c.ellipsize(font::BOLD, 12.5, &act, iw - 68.0);
                     c.text(font::BOLD, 12.5, &title, x + pad + 54.0, ty + 11.0, theme::text_strong());
-                    let version = f.minecraft_version.as_ref().map_or_else(|| "Minecraft: Java Edition".to_owned(), |v| format!("Minecraft {v}"));
+                    let ed_label = match f.edition.as_deref() {
+                        Some("rust") => "Rust Edition",
+                        _ => "Java Edition",
+                    };
+                    let version = match &f.minecraft_version {
+                        Some(v) => format!("Minecraft {v} \u{b7} {ed_label}"),
+                        None => format!("Minecraft: {ed_label}"),
+                    };
                     let version = c.ellipsize(font::REGULAR, 11.0, &version, iw - 68.0);
                     c.text(font::REGULAR, 11.0, &version, x + pad + 54.0, ty + 31.0, theme::text_muted());
                     if !f.server_address.is_empty() {
                         c.fill(x + pad + 12.0, ty + 54.0, iw - 24.0, 1.0, theme::hairline());
                         let address = c.ellipsize(font::REGULAR, 11.0, &f.server_address, iw - 24.0);
                         c.text(font::REGULAR, 11.0, &address, x + pad + 12.0, ty + 62.0, theme::text_secondary());
+                        if ui.button(c, &format!("relay:prof:join:{}", f.id), x + pad + 12.0, ty + 82.0, iw - 24.0, 26.0, "Join Server", theme::I_PLAY, ui::BTN_PRIMARY) {
+                            self.pending_join = Some(f.server_address.clone());
+                        }
                     }
                     ty += bh + 16.0;
                 }

@@ -612,6 +612,22 @@ fn keep_streams(s: &Shared) -> Vec<u32> {
 
 // ── actions ───────────────────────────────────────────────────────────────
 
+static LOCAL_IGN: OnceLock<Mutex<String>> = OnceLock::new();
+
+pub fn set_local_ign(name: &str) {
+    let m = LOCAL_IGN.get_or_init(|| Mutex::new(String::new()));
+    let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
+    if *g != name {
+        *g = name.to_owned();
+    }
+}
+
+fn local_ign() -> Option<String> {
+    let m = LOCAL_IGN.get_or_init(|| Mutex::new(String::new()));
+    let s = m.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if !s.is_empty() { Some(s) } else { super::net::account().and_then(|a| a.name) }
+}
+
 /// Takes a seat in a call (`resume`: the same call carrying on after the link dropped: no new ring).
 fn join(key: &str, resume: bool, nearby: Option<NearbyScope>) -> Result<Room, String> {
     me().ok_or("Sign in to Native to use voice.")?;
@@ -620,6 +636,9 @@ fn join(key: &str, resume: bool, nearby: Option<NearbyScope>) -> Result<Room, St
         (s.muted, s.deafened)
     };
     let mut body = json!({ "room": key, "muted": muted, "deafened": deafened });
+    if let Some(ign) = local_ign() {
+        body["ign"] = json!(ign);
+    }
     if let Some(scope) = &nearby {
         body["server"] = json!(scope.server);
         body["dimension"] = json!(scope.dimension);

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant, SystemTime};
 pub const DEFAULT_API: &str = "https://cdn.playnative.net";
 const WATCH: Duration = Duration::from_secs(15);
 const RECHECK: Duration = Duration::from_secs(600);
+const RENEW_EVERY: Duration = Duration::from_secs(3 * 3600);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -52,6 +53,7 @@ struct SessionState {
     dir: Option<PathBuf>,
     stamp: Option<SystemTime>,
     verified_at: Option<Instant>,
+    renewed_at: Option<Instant>,
     next_try: Instant,
     failures: u32,
     started: bool,
@@ -74,6 +76,7 @@ fn state() -> &'static (Mutex<SessionState>, Condvar) {
                 dir: None,
                 stamp: None,
                 verified_at: None,
+                renewed_at: None,
                 next_try: Instant::now(),
                 failures: 0,
                 started: false,
@@ -344,7 +347,15 @@ fn run() {
                 Status::SignedIn => s.verified_at.is_none_or(|v| v.elapsed() > RECHECK),
                 _ => false,
             };
-            if due && Instant::now() >= s.next_try {
+            let renew_due = s.status == Status::SignedIn
+                && s.renewed_at.is_some_and(|r| r.elapsed() >= RENEW_EVERY);
+            if renew_due && Instant::now() >= s.next_try {
+                let (used, api) = (s.ticket.clone(), s.api.clone());
+                drop(s);
+                if let Some(used) = used {
+                    renew(&used, &api);
+                }
+            } else if due && Instant::now() >= s.next_try {
                 let (used, api) = (s.ticket.clone(), s.api.clone());
                 drop(s);
                 if let Some(used) = used {
@@ -372,6 +383,9 @@ fn verify(used: &str, api: &str) {
             let changed = s.status != Status::SignedIn || s.account.as_ref() != Some(&next_acc);
             s.account = Some(next_acc);
             s.verified_at = Some(Instant::now());
+            if s.renewed_at.is_none() {
+                s.renewed_at = Some(Instant::now());
+            }
             s.failures = 0;
             s.status = Status::SignedIn;
             if changed {
@@ -390,6 +404,31 @@ fn verify(used: &str, api: &str) {
             if s.status != Status::SignedIn || s.failures > 1 {
                 s.status = Status::Offline;
             }
+        }
+    }
+}
+
+fn renew(used: &str, api: &str) {
+    let result = post_json(&format!("{api}/v1/mod/session/renew"), Some(used), &serde_json::json!({}));
+    let mut s = lock();
+    if s.ticket.as_deref() != Some(used) {
+        return;
+    }
+    match result {
+        Ok(root) => {
+            if let Some(fresh) = root.get("ticket").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+                s.ticket = Some(fresh.to_owned());
+            }
+            s.renewed_at = Some(Instant::now());
+            s.verified_at = Some(Instant::now());
+            s.failures = 0;
+        }
+        Err(HttpError::Unauthorized) => {
+            drop(s);
+            rejected(used);
+        }
+        Err(_) => {
+            s.next_try = Instant::now() + Duration::from_secs(60);
         }
     }
 }

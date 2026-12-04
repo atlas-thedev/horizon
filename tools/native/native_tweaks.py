@@ -548,32 +548,65 @@ patch(RENDER / 'hud.rs',
 
 # Native Toggle Sprint changes on physical presses. Vanilla's own toggle
 # options still get their normal key-repeat behavior with the module off.
-PLAY_INPUT = CLIENT / 'game/interface/play_input.rs'
-if PLAY_INPUT.is_file():
-    patch(PLAY_INPUT,
-          '        if let Some((slot, option)) = toggle {\n'
-          '            let action = match (pressed, repeat) {\n',
-          '        if let Some((slot, option)) = toggle {\n'
-          '            let native = horizon_client::native_ui::tweaks::get();\n'
-          '            let native_toggle = match slot {\n'
-          '                SPRINT => native.toggle_sprint,\n'
-          '                SNEAK => native.toggle_sneak,\n'
-          '                _ => false,\n'
-          '            };\n'
-          '            if native_toggle && pressed && repeat {\n'
-          '                return Ok(());\n'
-          '            }\n'
-          '            let was_down = self.toggles.is_down(slot);\n'
-          '            let action = match (pressed, repeat) {\n')
-    patch(PLAY_INPUT,
-          '            self.toggles.key(slot, action, screen_open, option);\n'
-          '            self.sync_toggle(slot);\n',
-          '            self.toggles.key(slot, action, screen_open, option || native_toggle);\n'
-          '            self.sync_toggle(slot);\n'
-          '            if native_toggle && slot == SPRINT && pressed && was_down && !self.toggles.is_down(slot)\n'
-          '                && let Some(player) = &mut self.player\n'
-          '            {\n'
-          '                player.sprinting = false;\n'
-          '            }\n')
+_TOGGLE_OLD_1 = (
+    '        if let Some((slot, option)) = toggle {\n'
+    '            let action = match (pressed, repeat) {\n'
+)
+_TOGGLE_NEW_1 = (
+    '        if let Some((slot, option)) = toggle {\n'
+    '            let native = horizon_client::native_ui::tweaks::get();\n'
+    '            let native_toggle = match slot {\n'
+    '                1 => native.toggle_sprint,\n'
+    '                0 => native.toggle_sneak,\n'
+    '                _ => false,\n'
+    '            };\n'
+    '            if native_toggle && pressed && repeat {\n'
+    '                return Ok(());\n'
+    '            }\n'
+    '            let was_down = self.toggles.is_down(slot);\n'
+    '            let action = match (pressed, repeat) {\n'
+)
+_TOGGLE_OLD_2 = (
+    '            self.toggles.key(slot, action, screen_open, option);\n'
+    '            self.sync_toggle(slot);\n'
+)
+_TOGGLE_NEW_2 = (
+    '            self.toggles.key(slot, action, screen_open, option || native_toggle);\n'
+    '            self.sync_toggle(slot);\n'
+    '            if native_toggle && slot == 1 && pressed && was_down && !self.toggles.is_down(slot)\n'
+    '                && let Some(player) = &mut self.player\n'
+    '            {\n'
+    '                player.sprinting = false;\n'
+    '            }\n'
+)
+_TOGGLE_SCREEN_OLD = (
+    '        let options = [\n'
+    '            self.settings.toggle_crouch,\n'
+    '            self.settings.toggle_sprint,\n'
+    '            self.settings.toggle_attack,\n'
+    '            self.settings.toggle_use,\n'
+    '        ];\n'
+)
+_TOGGLE_SCREEN_NEW = (
+    '        let native = horizon_client::native_ui::tweaks::get();\n'
+    '        let options = [\n'
+    '            self.settings.toggle_crouch || native.toggle_sneak,\n'
+    '            self.settings.toggle_sprint || native.toggle_sprint,\n'
+    '            self.settings.toggle_attack,\n'
+    '            self.settings.toggle_use,\n'
+    '        ];\n'
+)
+patch_any(
+    (CLIENT / 'game/interface/play_input.rs', _TOGGLE_OLD_1, _TOGGLE_NEW_1),
+    (CLIENT / 'game.rs', _TOGGLE_OLD_1, _TOGGLE_NEW_1),
+)
+patch_any(
+    (CLIENT / 'game/interface/play_input.rs', _TOGGLE_OLD_2, _TOGGLE_NEW_2),
+    (CLIENT / 'game.rs', _TOGGLE_OLD_2, _TOGGLE_NEW_2),
+)
+patch_any(
+    (CLIENT / 'game/interface/play_input.rs', _TOGGLE_SCREEN_OLD, _TOGGLE_SCREEN_NEW),
+    (CLIENT / 'game.rs', _TOGGLE_SCREEN_OLD, _TOGGLE_SCREEN_NEW),
+)
 
 print('native_tweaks: Native Client engine hooks applied')

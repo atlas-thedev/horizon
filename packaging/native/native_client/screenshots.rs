@@ -89,6 +89,7 @@ struct Shared {
     shots: Option<Vec<Shot>>,
     thumbs: Vec<(String, Arc<Image>)>,
     big: Option<(String, Option<Arc<Image>>)>,
+    share_done: Option<(Option<String>, String)>,
 }
 
 pub struct Screenshots {
@@ -103,6 +104,8 @@ pub struct Screenshots {
     big: Option<Arc<Image>>,
     big_loading: bool,
     confirm: Option<String>,
+    relay_picker: bool,
+    sharing: bool,
     note: Option<(String, f64)>,
     dir: Option<PathBuf>,
 }
@@ -127,6 +130,8 @@ impl Screenshots {
             big: None,
             big_loading: false,
             confirm: None,
+            relay_picker: false,
+            sharing: false,
             note: None,
             dir: None,
         }
@@ -147,6 +152,10 @@ impl Screenshots {
 
     /// Esc: closes the viewer first. True when it was consumed.
     pub fn escape(&mut self) -> bool {
+        if self.relay_picker {
+            self.relay_picker = false;
+            return true;
+        }
         if self.confirm.take().is_some() {
             return true;
         }
@@ -162,6 +171,7 @@ impl Screenshots {
         self.big = None;
         self.big_loading = false;
         self.confirm = None;
+        self.relay_picker = false;
     }
 
     /// The page was opened again: look at the folder again.
@@ -338,21 +348,33 @@ impl Screenshots {
     }
 
     fn viewer(&mut self, ui: &mut Ui, c: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
+        if let Some((url, msg)) = self.shared.lock().unwrap_or_else(|e| e.into_inner()).share_done.take() {
+            self.sharing = false;
+            if let Some(link) = url {
+                ui.clip_out = Some(link);
+            }
+            self.say(&msg, ui.now);
+        }
         let Some(shot) = self.open.clone() else { return };
         if ui.button(c, "shots:back", x, y, 92.0, 32.0, "Back", theme::I_ARROW_LEFT, ui::BTN_GHOST) {
             self.close();
             return;
         }
-        let name = c.ellipsize(font::SEMIBOLD, 13.0, &shot.name, w - 560.0);
+        let name = c.ellipsize(font::SEMIBOLD, 13.0, &shot.name, (w - 710.0).max(80.0));
         c.text(font::SEMIBOLD, 13.0, &name, x + 106.0, y + 2.0, theme::text_strong());
-        c.text(font::REGULAR, 10.5, &format!("{}  \u{b7}  {}", shot.when, shot.size), x + 106.0, y + 19.0, theme::text_muted());
-        let mut bx = x + w - 112.0;
+        let active_note = self.note.as_ref().filter(|(_, at)| ui.now - at < 4000.0).map(|(m, _)| m.as_str());
+        if let Some(msg) = active_note {
+            c.text(font::REGULAR, 10.5, msg, x + 106.0, y + 19.0, theme::accent());
+        } else {
+            c.text(font::REGULAR, 10.5, &format!("{}  \u{b7}  {}", shot.when, shot.size), x + 106.0, y + 19.0, theme::text_muted());
+        }
+        let mut bx = x + w - 92.0;
         if self.confirm.is_some() {
-            if ui.button(c, "shots:yes", bx, y, 112.0, 32.0, "Delete it", theme::I_TRASH, ui::BTN_DANGER) {
+            if ui.button(c, "shots:yes", bx - 20.0, y, 112.0, 32.0, "Delete it", theme::I_TRASH, ui::BTN_DANGER) {
                 self.delete(&shot, ui.now);
                 return;
             }
-            bx -= 98.0;
+            bx -= 118.0;
             if ui.button(c, "shots:no", bx, y, 90.0, 32.0, "Keep", theme::I_X, ui::BTN_GHOST) {
                 self.confirm = None;
             }
@@ -360,33 +382,144 @@ impl Screenshots {
             let aw = c.text_width(font::MEDIUM, 11.5, ask);
             c.text(font::MEDIUM, 11.5, ask, bx - 14.0 - aw, y + 8.0, theme::DANGER);
         } else {
-            if ui.button(c, "shots:del", bx, y, 112.0, 32.0, "Delete", theme::I_TRASH, ui::BTN_GHOST) {
+            if ui.button(c, "shots:del", bx, y, 92.0, 32.0, "Delete", theme::I_TRASH, ui::BTN_GHOST) {
                 self.confirm = Some(shot.name.clone());
+                self.relay_picker = false;
             }
-            bx -= 126.0;
-            if ui.button(c, "shots:path", bx, y, 118.0, 32.0, "Copy path", theme::I_HASH, ui::BTN_GHOST) {
+            bx -= 104.0;
+            if ui.button(c, "shots:path", bx, y, 98.0, 32.0, "Copy path", theme::I_HASH, ui::BTN_GHOST) {
                 ui.clip_out = Some(shot.path.to_string_lossy().into_owned());
                 self.say("Path copied", ui.now);
             }
-            bx -= 126.0;
-            if ui.button(c, "shots:folder2", bx, y, 118.0, 32.0, "Show in folder", theme::I_LAYERS, ui::BTN_GHOST) {
+            bx -= 94.0;
+            if ui.button(c, "shots:folder2", bx, y, 88.0, 32.0, "Folder", theme::I_LAYERS, ui::BTN_GHOST) {
                 self.open_folder();
+            }
+            bx -= 120.0;
+            let rstyle = if self.relay_picker { ui::BTN_PRIMARY } else { ui::BTN_GLASS };
+            if ui.button(c, "shots:relay", bx, y, 114.0, 32.0, "Send to Relay", theme::I_MESSAGE, rstyle) {
+                self.relay_picker = !self.relay_picker;
+            }
+            bx -= 114.0;
+            let slabel = if self.sharing { "Sharing..." } else { "Share Link" };
+            if ui.button(c, "shots:link", bx, y, 108.0, 32.0, slabel, theme::I_SEND, ui::BTN_PRIMARY) && !self.sharing {
+                self.share_web(&shot, ui.now);
             }
         }
         let (py, ph) = (y + 46.0, h - 46.0);
         c.round(x, py, w, ph, 12.0, theme::panel());
         c.outline(x, py, w, ph, 12.0, 1.0, theme::hairline());
-        let Some(img) = self.big.clone() else {
+        if let Some(img) = self.big.clone() {
+            let pad = 10.0;
+            let (aw, ah) = (w - pad * 2.0, ph - pad * 2.0);
+            let k = (aw / img.width as f32).min(ah / img.height as f32);
+            let (iw, ih) = (img.width as f32 * k, img.height as f32 * k);
+            c.image(&img, x + (w - iw) / 2.0, py + (ph - ih) / 2.0, iw, ih, [0.0, 0.0, 1.0, 1.0], 0xFFFFFFFF);
+        } else {
             let t = if self.big_loading { "Loading..." } else { "This picture can't be shown" };
             let tw = c.text_width(font::MEDIUM, 12.0, t);
             c.text(font::MEDIUM, 12.0, t, x + (w - tw) / 2.0, py + ph / 2.0 - 8.0, theme::text_muted());
+        }
+        if self.relay_picker {
+            self.draw_relay_picker(ui, c, &shot, x + w - 280.0, y + 38.0, 272.0);
+        }
+    }
+
+    fn draw_relay_picker(&mut self, ui: &mut Ui, c: &mut Canvas, shot: &Shot, px: f32, py: f32, pw: f32) {
+        let snap = super::relay::snapshot();
+        let total = (snap.friends.len() + snap.groups.len()).min(8);
+        let ph = if total == 0 { 74.0 } else { 34.0 + total as f32 * 34.0 + 10.0 };
+        c.shadow(px, py + 4.0, pw, ph, 12.0, 16.0, 0x88000000);
+        c.round(px, py, pw, ph, 12.0, theme::panel());
+        c.outline(px, py, pw, ph, 12.0, 1.0, theme::hairline_strong());
+        c.text(font::SEMIBOLD, 12.0, "Send screenshot to Relay", px + 12.0, py + 10.0, theme::text_strong());
+        if !super::net::signed_in() {
+            c.text(font::REGULAR, 11.0, "Sign in to Native to share.", px + 12.0, py + 38.0, theme::text_muted());
+            return;
+        }
+        if total == 0 {
+            c.text(font::REGULAR, 11.0, "No friends or groups yet.", px + 12.0, py + 38.0, theme::text_muted());
+            return;
+        }
+        let mut ry = py + 34.0;
+        let mut shown = 0usize;
+        for f in &snap.friends {
+            if shown >= 8 { break; }
+            if ui.button(c, &format!("shots:rpick:dm:{}", f.id), px + 8.0, ry, pw - 16.0, 30.0, f.display(), theme::I_MESSAGE, ui::BTN_GHOST) {
+                self.send_to_relay(shot, &format!("dm:{}", f.id), f.display(), ui.now);
+                self.relay_picker = false;
+            }
+            ry += 34.0;
+            shown += 1;
+        }
+        for g in &snap.groups {
+            if shown >= 8 { break; }
+            if ui.button(c, &format!("shots:rpick:g:{}", g.id), px + 8.0, ry, pw - 16.0, 30.0, &g.name, theme::I_USERS, ui::BTN_GHOST) {
+                self.send_to_relay(shot, &format!("g:{}", g.id), &g.name, ui.now);
+                self.relay_picker = false;
+            }
+            ry += 34.0;
+            shown += 1;
+        }
+    }
+
+    fn send_to_relay(&mut self, shot: &Shot, key: &str, target: &str, now: f64) {
+        let (path, key, target) = (shot.path.clone(), key.to_owned(), target.to_owned());
+        let mime = if shot.name.to_lowercase().ends_with(".jpg") || shot.name.to_lowercase().ends_with(".jpeg") {
+            "image/jpeg"
+        } else {
+            "image/png"
+        };
+        let shared = self.shared.clone();
+        self.say(&format!("Sending to {target}..."), now);
+        std::thread::Builder::new()
+            .name("Native shot relay".into())
+            .spawn(move || {
+                let msg = match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        super::relay::send_image(&key, bytes, mime, "", None);
+                        format!("Sent to {target}")
+                    }
+                    Err(_) => "Could not read screenshot".to_owned(),
+                };
+                shared.lock().unwrap_or_else(|e| e.into_inner()).share_done = Some((None, msg));
+            })
+            .ok();
+    }
+
+    fn share_web(&mut self, shot: &Shot, now: f64) {
+        let Some(ticket) = super::net::ticket() else {
+            self.say("Sign in to Native to share links", now);
             return;
         };
-        let pad = 10.0;
-        let (aw, ah) = (w - pad * 2.0, ph - pad * 2.0);
-        let k = (aw / img.width as f32).min(ah / img.height as f32);
-        let (iw, ih) = (img.width as f32 * k, img.height as f32 * k);
-        c.image(&img, x + (w - iw) / 2.0, py + (ph - ih) / 2.0, iw, ih, [0.0, 0.0, 1.0, 1.0], 0xFFFFFFFF);
+        let api = super::net::api();
+        let path = shot.path.clone();
+        let mime = if shot.name.to_lowercase().ends_with(".jpg") || shot.name.to_lowercase().ends_with(".jpeg") {
+            "image/jpeg"
+        } else {
+            "image/png"
+        };
+        let shared = self.shared.clone();
+        self.sharing = true;
+        self.say("Uploading...", now);
+        std::thread::Builder::new()
+            .name("Native shot share".into())
+            .spawn(move || {
+                let res = std::fs::read(&path).ok().and_then(|bytes| {
+                    let data = format!("data:{mime};base64,{}", super::relay::base64(&bytes));
+                    let body = serde_json::json!({ "data": data, "edition": "rust" });
+                    super::net::post_json(&format!("{api}/v1/screenshots/share"), Some(&ticket), &body).ok()
+                });
+                let url = res
+                    .as_ref()
+                    .and_then(|v| v.get("url"))
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|u| !u.is_empty())
+                    .map(str::to_owned);
+                let msg = if url.is_some() { "Link copied!".to_owned() } else { "Upload failed".to_owned() };
+                shared.lock().unwrap_or_else(|e| e.into_inner()).share_done = Some((url, msg));
+            })
+            .ok();
     }
 
     fn delete(&mut self, shot: &Shot, now: f64) {
