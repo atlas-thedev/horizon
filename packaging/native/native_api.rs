@@ -13,7 +13,7 @@
 // because this file is included inside `discord_presence`, which already
 // imports several of the same names.
 
-const DEFAULT_API: &str = "https://api.playnative.net";
+const DEFAULT_API: &str = "https://cdn.playnative.net";
 const FILE_LIMIT: u64 = 16 * 1024;
 const SESSION_POLL: std::time::Duration = std::time::Duration::from_secs(15);
 const VERIFY_EVERY: std::time::Duration = std::time::Duration::from_secs(600);

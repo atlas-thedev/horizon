@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-pub const DEFAULT_API: &str = "https://api.playnative.net";
+pub const DEFAULT_API: &str = "https://cdn.playnative.net";
 const WATCH: Duration = Duration::from_secs(15);
 const RECHECK: Duration = Duration::from_secs(600);
 

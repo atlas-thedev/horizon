@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::skins::Textures;
 
-const DEFAULT_API: &str = "https://api.playnative.net";
+const DEFAULT_API: &str = "https://cdn.playnative.net";
 /// `SkinEntry.MAX_COSMETICS`.
 pub const MAX_COSMETICS: usize = 8;
 /// `Http.MAX_JSON_BYTES`: the directory is far below this.
@@ -77,6 +77,7 @@ impl CosmeticRef {
 pub struct Premium {
     pub cape: Option<String>,
     pub animation: Option<Animation>,
+    pub native_skin_override: bool,
 }
 
 /// One row of the skin directory (`SkinEntry`): hashes, not URLs.
@@ -129,6 +130,7 @@ pub struct Look {
 #[derive(Debug)]
 pub struct Directory {
     entries: HashMap<String, Entry>,
+    linked_entries: HashMap<u128, String>,
     texture_base: String,
     epoch: i64,
     revision: i64,
@@ -138,6 +140,7 @@ impl Default for Directory {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
+            linked_entries: HashMap::new(),
             texture_base: String::new(),
             epoch: -1,
             revision: -1,
@@ -148,10 +151,6 @@ impl Default for Directory {
 /// The version nibble of a UUID (3 for the name-based ids offline players get).
 fn uuid_version(id: u128) -> u8 {
     ((id >> 76) & 0xf) as u8
-}
-
-fn plain(id: u128) -> String {
-    format!("{id:032x}")
 }
 
 fn key(name: &str) -> String {
@@ -184,6 +183,9 @@ impl Directory {
             .filter(|e| !e.is_empty())
             .map(|e| (key(&e.name), e))
             .collect();
+        self.linked_entries = self.entries.iter().filter_map(|(name, entry)| {
+            Some((linked_id(entry)?, name.clone()))
+        }).collect();
         self.texture_base = base;
         self.epoch = epoch;
         self.revision = revision;
@@ -192,10 +194,23 @@ impl Directory {
     /// One change: an entry with nothing in it removes the player.
     fn apply_entry(&mut self, entry: Entry) {
         let revision = entry.revision;
-        if entry.is_empty() {
-            self.entries.remove(&key(&entry.name));
+        let name = key(&entry.name);
+        let previous = if entry.is_empty() {
+            self.entries.remove(&name)
         } else {
-            self.entries.insert(key(&entry.name), entry);
+            if let Some(id) = linked_id(&entry) {
+                self.linked_entries.insert(id, name.clone());
+            }
+            self.entries.insert(name.clone(), entry)
+        };
+        if let Some(id) = previous.as_ref().and_then(linked_id)
+            && self.linked_entries.get(&id) == Some(&name)
+            && self.entries.get(&name).and_then(linked_id) != Some(id)
+        {
+            self.linked_entries.remove(&id);
+            if let Some((replacement, _)) = self.entries.iter().find(|(_, entry)| linked_id(entry) == Some(id)) {
+                self.linked_entries.insert(id, replacement.clone());
+            }
         }
         self.revision = self.revision.max(revision);
     }
@@ -211,13 +226,14 @@ impl Directory {
     /// player's look by registering the same name. Offline players (version
     /// 3, name-based) and the signed-in account itself match by name.
     fn owned(&self, name: &str, id: Option<u128>, self_name: Option<&str>) -> Option<&Entry> {
-        let entry = self.entry(name)?;
-        let is_self = self_name.is_some_and(|mine| key(mine) == key(name));
         match id {
-            Some(id) if uuid_version(id) != 3 && !is_self => {
-                (entry.minecraft_uuid.as_deref() == Some(plain(id).as_str())).then_some(entry)
+            Some(id) if uuid_version(id) != 3 => {
+                if let Some(linked) = self.linked_entries.get(&id) {
+                    return self.entries.get(linked);
+                }
+                self_name.filter(|mine| mine.eq_ignore_ascii_case(name)).and_then(|_| self.entry(name))
             }
-            _ => Some(entry),
+            _ => self.entry(name),
         }
     }
 
@@ -248,17 +264,14 @@ impl Directory {
             && let Some(premium) = &entry.premium
             && id.is_some_and(|id| uuid_version(id) != 3)
         {
-            if hide_cape {
-                return Some(Look {
-                    hide_cape: true,
-                    ..Look::default()
-                });
-            }
-            premium.cape.as_ref()?;
+            let skin = premium.native_skin_override.then(|| url(&entry.skin)).flatten();
+            if skin.is_none() && !hide_cape && premium.cape.is_none() { return None; }
             return Some(Look {
-                cape: url(&premium.cape),
-                animation: animated(&premium.animation),
-                ..Look::default()
+                skin,
+                slim: entry.slim,
+                cape: if hide_cape { None } else { url(&premium.cape) },
+                animation: if hide_cape { None } else { animated(&premium.animation) },
+                hide_cape,
             });
         }
         Some(Look {
@@ -300,6 +313,10 @@ impl Directory {
             .map(|e| e.cosmetics.as_slice())
             .unwrap_or(&[])
     }
+}
+
+fn linked_id(entry: &Entry) -> Option<u128> {
+    u128::from_str_radix(entry.minecraft_uuid.as_deref()?, 16).ok()
 }
 
 /// A texture or model hash the directory may name: a URL path segment, never
@@ -376,6 +393,7 @@ pub fn parse_entry(o: &serde_json::Value) -> Option<Entry> {
         Premium {
             animation: cape.as_ref().and_then(|_| animation(p)),
             cape,
+            native_skin_override: flag(p, "o"),
         }
     });
     Some(Entry {
@@ -454,7 +472,7 @@ fn start() {
         crate::native_marks::set_style_lookup(name_style);
         let spawned = std::thread::Builder::new()
             .name("Native skins".into())
-            .spawn(|| run(&api()));
+            .spawn(run);
         if let Err(e) = spawned {
             log::warn!("Native: skin sync unavailable: {e}");
         }
@@ -608,13 +626,14 @@ fn handle(api: &str, event: &str, data: &str) -> Result<(), String> {
 
 /// `SkinSync.loop`: snapshot, stream, back off (2 s doubling to 60 s; a
 /// stream that dies at once, such as HTTP 429, never retries every 2 s).
-fn run(api: &str) {
+fn run() {
     let mut backoff = Duration::from_secs(2);
     loop {
         let mut opened: Option<Instant> = None;
-        let result = fetch_directory(api).and_then(|()| {
+        let api = api();
+        let result = fetch_directory(&api).and_then(|()| {
             opened = Some(Instant::now());
-            stream(api)
+            stream(&api)
         });
         if let Err(e) = result {
             log::warn!("Native: skin sync interrupted ({e}); retrying");
@@ -889,10 +908,11 @@ mod tests {
             {"n": "Notch", "s": sha('a')},
             {"n": "Linked", "s": sha('c'), "u": linked},
         ]));
-        assert!(d.find("Notch", Some(PREMIUM), false, None).is_none());
+        assert!(d.find("Notch", Some(PREMIUM + 1), false, None).is_none());
+        assert_eq!(d.find("Renamed", Some(PREMIUM), false, None).unwrap().skin, Some(format!("{BASE}{}", sha('c'))));
         assert!(d.find("Linked", Some(PREMIUM), false, None).is_some());
         // The signed-in account itself always matches by name.
-        assert!(d.find("Notch", Some(PREMIUM), false, Some("notch")).is_some());
+        assert!(d.find("Notch", Some(PREMIUM + 1), false, Some("notch")).is_some());
     }
 
     #[test]
@@ -904,6 +924,16 @@ mod tests {
         let look = d.find("Steve", Some(PREMIUM), true, None).unwrap();
         assert_eq!(look.skin, None);
         assert_eq!(look.cape, Some(format!("{BASE}{}", sha('d'))));
+    }
+
+    #[test]
+    fn explicitly_equipped_native_skin_is_visible_to_a_signed_peer() {
+        let d = directory(serde_json::json!([
+            {"n": "NativeName", "m": "slim", "s": sha('a'), "u": format!("{PREMIUM:032x}"), "p": {"o": true}}
+        ]));
+        let look = d.find("GameName", Some(PREMIUM), true, None).unwrap();
+        assert_eq!(look.skin, Some(format!("{BASE}{}", sha('a'))));
+        assert!(look.slim);
     }
 
     #[test]
