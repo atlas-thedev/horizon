@@ -33,260 +33,171 @@ impl PauseView {
         ui.set_anim("pause#in", 0.0);
     }
 
+    /// Compact, like the other PvP clients' menus: one narrow column of small buttons in Minecraft's order, Native's
+    /// features as a strip of icon buttons under it, and the account small in the top-right corner.
     pub fn draw(&mut self, ui: &mut Ui, c: &mut Canvas, info: &PauseInfo) -> PauseAction {
         use PauseAction as A;
+        const COL_W: f32 = 236.0;
+        const ROW_H: f32 = 26.0;
+        const GAP: f32 = 5.0;
+        const ICON: f32 = 30.0;
+        const ICON_GAP: f32 = 6.0;
+        const HEAD: f32 = 58.0;
         let (w, h) = (c.width(), c.height());
-        let entrance = ui.anim("pause#in", 1.0, 9.0);
-        c.fill(0.0, 0.0, w, h, theme::alpha(0x73000000, entrance));
-        c.gradient_v(0.0, 0.0, w, h * 0.35, theme::alpha(0x80000000, entrance), 0);
-        c.gradient_v(
-            0.0,
-            h * 0.6,
-            w,
-            h * 0.4,
-            0,
-            theme::alpha(0x99000000, entrance),
-        );
+        let entrance = ui.anim("pause#in", 1.0, 10.0);
+        c.fill(0.0, 0.0, w, h, theme::alpha(0x66000000, entrance));
 
-        let gap = 8.0;
-        let width = (w - 40.0).min(530.0f32.max(w * 0.55)).max(1.0);
-        let row_h = ((h - 150.0) / 5.0 - gap).clamp(23.0, 50.0);
-        let compact = h < 360.0;
-        let header = if compact { 52.0 } else { 88.0 };
-        let block = header + 5.0 * (row_h + gap) + 12.0;
-        let top = ((h - block) / 2.0).max(if compact { 13.0 } else { 27.0 });
+        let rows = if info.single { 4 } else { 3 };
+        let width = COL_W.min(w - 24.0).max(1.0);
+        let block = HEAD + rows as f32 * (ROW_H + GAP) + 8.0 + ROW_H + 14.0 + ICON;
+        let top = ((h - block) / 2.0).max(10.0);
         let x = (w - width) / 2.0;
-        let logo = if compact { 24.0 } else { 40.0 };
-        c.push_alpha(rise(entrance, 0));
-        c.icon(
-            icons::for_module("watermark", u32::MAX),
-            logo,
-            w / 2.0,
-            top + logo / 2.0,
-            theme::WHITE,
-        );
+
+        // the mark and the title
+        let logo = 24.0;
+        let t0 = rise(entrance, 0);
+        c.push_alpha(t0);
+        let ly = top + (1.0 - t0) * 8.0;
+        c.icon(icons::for_module("watermark", u32::MAX), logo, w / 2.0, ly + logo / 2.0, theme::WHITE);
         let title = tr("menu.game", "Game Menu");
-        let tw = c.text_width(font::BOLD, 18.0, &title);
-        c.text(
-            font::BOLD,
-            18.0,
-            &title,
-            (w - tw) / 2.0,
-            top + logo + 8.0,
-            theme::WHITE,
-        );
+        let tw = c.text_width(font::BOLD, 13.0, &title);
+        c.text(font::BOLD, 13.0, &title, (w - tw) / 2.0, ly + logo + 7.0, theme::WHITE);
         c.pop_alpha();
 
-        let world = if info.single {
-            (
-                A::WorldOptions,
-                "pause:lan",
-                tr("options.worldOptions.button", "World Options"),
-                theme::I_WIFI,
-            )
-        } else {
-            (
-                A::Screenshots,
-                "pause:screenshots",
-                tr("native.screenshots", "Screenshots"),
-                theme::I_MONITOR,
-            )
-        };
-        let resume = (
-            A::Resume,
-            "pause:resume",
-            tr("menu.returnToGame", "Back to Game"),
-            theme::I_PLAY,
-        );
-        let native = [
-            (
-                A::Menu,
-                "pause:menu",
-                tr("native.mods.short", "Mods"),
-                theme::I_NAV_MODS,
-            ),
-            (
-                A::Cosmetics,
-                "pause:wardrobe",
-                tr("native.wardrobe", "Wardrobe"),
-                theme::I_NAV_LOCKER,
-            ),
-            (
-                A::Relay,
-                "pause:relay",
-                tr("native.relay", "Relay"),
-                theme::I_MESSAGE,
-            ),
+        let mut rows_list: Vec<Vec<(A, &str, String)>> = vec![
+            vec![(A::Resume, "pause:resume", tr("menu.returnToGame", "Back to Game"))],
+            vec![
+                (A::Advancements, "pause:adv", tr("gui.advancements", "Advancements")),
+                (A::Stats, "pause:stats", tr("gui.stats", "Statistics")),
+            ],
         ];
-        let settings = [
-            (
-                A::Options,
-                "pause:options",
-                tr("menu.options", "Options"),
-                theme::I_SETTINGS,
-            ),
-            world,
-        ];
-        let progress = [
-            (
-                A::Advancements,
-                "pause:adv",
-                tr("gui.advancements", "Advancements"),
-                theme::I_STAR,
-            ),
-            (
-                A::Stats,
-                "pause:stats",
-                tr("gui.stats", "Statistics"),
-                theme::I_ACTIVITY,
-            ),
-        ];
+        if info.single {
+            rows_list.push(vec![(A::WorldOptions, "pause:lan", tr("options.worldOptions.button", "World Options"))]);
+        }
+        rows_list.push(vec![(A::Options, "pause:options", tr("menu.options", "Options..."))]);
         let mut action = A::None;
-        let y0 = top + header;
-        for (row, entries) in [&[resume][..], &native, &settings, &progress]
-            .into_iter()
-            .enumerate()
-        {
-            let item_w = (width - (entries.len() - 1) as f32 * gap) / entries.len() as f32;
+        let mut y = top + HEAD;
+        for (row, entries) in rows_list.iter().enumerate() {
+            let item_w = (width - (entries.len() - 1) as f32 * GAP) / entries.len() as f32;
             let t = rise(entrance, row + 1);
-            let y = y0 + row as f32 * (row_h + gap) + (1.0 - t) * 12.0;
+            let yy = y + (1.0 - t) * 8.0;
             c.push_alpha(t);
-            for (i, (act, id, label, icon)) in entries.iter().enumerate() {
-                let xx = x + i as f32 * (item_w + gap);
-                if flat(
-                    ui,
-                    c,
-                    id,
-                    [xx, y, item_w, row_h],
-                    label,
-                    *icon,
-                    row == 0,
-                    true,
-                ) {
+            for (i, (act, id, label)) in entries.iter().enumerate() {
+                if small(ui, c, id, [x + i as f32 * (item_w + GAP), yy, item_w, ROW_H], label, row == 0) {
                     action = *act;
-                }
-                if *act == A::Relay && info.unread > 0 {
-                    badge(c, xx + item_w - 3.0, y + 4.0, info.unread);
                 }
             }
             c.pop_alpha();
+            y += ROW_H + GAP;
         }
+
+        // leave
+        y += 8.0;
         let label = if info.single {
             tr("menu.returnToMenu", "Save and Quit to Title")
         } else {
             tr("menu.disconnect", "Disconnect")
         };
-        let t = rise(entrance, 5);
-        let y = y0 + 4.0 * (row_h + gap) + 6.0 + (1.0 - t) * 12.0;
-        let hover = ui.hover(c, x, y, width, row_h);
-        let hv = ui.anim_on("pause:leave#hover", hover, 16.0);
+        let t = rise(entrance, rows + 1);
+        let yy = y + (1.0 - t) * 8.0;
+        let hover = ui.hover(c, x, yy, width, ROW_H);
+        let hv = ui.anim_on("pause:leave#hover", hover, 18.0);
         c.push_alpha(t);
-        c.round(
-            x,
-            y,
-            width,
-            row_h,
-            12.0,
-            theme::mix(0x33000000, 0x33EF4444, hv),
-        );
-        c.outline(
-            x,
-            y,
-            width,
-            row_h,
-            12.0,
-            1.0,
-            theme::mix(0x1AFFFFFF, 0x66EF4444, hv),
-        );
-        caption(
-            c,
-            [x, y, width, row_h],
-            &label,
-            theme::I_LOG_OUT,
-            0xFFFECACA,
-            true,
-        );
+        c.round(x, yy, width, ROW_H, 6.0, theme::mix(0x990E0F13, 0x40EF4444, hv));
+        c.outline(x, yy, width, ROW_H, 6.0, 1.0, theme::mix(0x1AFFFFFF, 0x80EF4444, hv));
+        centered(c, [x, yy, width, ROW_H], &label, theme::mix(0xFFFCA5A5, 0xFFFECACA, hv));
         c.pop_alpha();
-        if ui.clicked(c, "pause:leave", x, y, width, row_h) {
+        if ui.clicked(c, "pause:leave", x, yy, width, ROW_H) {
             action = A::Leave;
         }
+        y += ROW_H + 14.0;
 
-        c.push_alpha(rise(entrance, 0));
-        if h >= 320.0 {
-            let right = w - 18.0;
-            if shortcut(
-                ui,
-                c,
-                "pause:top:settings",
-                right - 32.0,
-                24.0,
-                32.0,
-                theme::I_SETTINGS,
-                &tr("native.settings", "Native settings"),
-            ) {
-                action = A::Settings;
+        // Native's own features: one strip of small icon buttons
+        let t = rise(entrance, rows + 2);
+        c.push_alpha(t);
+        let sy = y + (1.0 - t) * 8.0;
+        let strip = 5.0 * ICON + 4.0 * ICON_GAP;
+        let mut sx = (w - strip) / 2.0;
+        let features = [
+            (A::Menu, "pause:menu", theme::I_NAV_MODS, tr("native.mods.short", "Native mods")),
+            (A::Cosmetics, "pause:wardrobe", theme::I_NAV_LOCKER, tr("native.wardrobe", "Wardrobe")),
+            (A::Relay, "pause:relay", theme::I_MESSAGE, tr("native.relay", "Relay")),
+            (A::Screenshots, "pause:screenshots", theme::I_MONITOR, tr("native.screenshots", "Screenshots")),
+            (A::Settings, "pause:settings", theme::I_SETTINGS, tr("native.settings", "Native settings")),
+        ];
+        for (act, id, icon, tip) in features {
+            if shortcut(ui, c, id, sx, sy, ICON, icon, &tip) {
+                action = act;
             }
-            if shortcut(
-                ui,
-                c,
-                "pause:top:relay",
-                right - 70.0,
-                24.0,
-                32.0,
-                theme::I_MESSAGE,
-                &tr("native.relay", "Relay"),
-            ) {
-                action = A::Relay;
+            if act == A::Relay && info.unread > 0 {
+                badge(c, sx + ICON + 4.0, sy + 2.0, info.unread);
             }
-            if info.unread > 0 {
-                badge(c, right - 34.0, 24.0, info.unread);
-            }
-            if w >= 480.0 {
-                let nw = c.text_width(font::SEMIBOLD, 12.5, &info.player);
-                let chip = (nw + 52.0).clamp(96.0, 220.0);
-                let xx = right - 80.0 - chip;
-                c.round(xx, 18.0, chip, 44.0, 12.0, theme::surface());
-                c.outline(xx, 18.0, chip, 44.0, 12.0, 1.0, theme::hairline_strong());
-                let skin = avatars::own(&info.player);
-                avatars::draw(c, skin.as_deref(), xx + 8.0, 26.0, 28.0, 7.0);
-                let name = c.ellipsize(font::SEMIBOLD, 12.5, &info.player, chip - 50.0);
-                c.text(
-                    font::SEMIBOLD,
-                    12.5,
-                    &name,
-                    xx + 44.0,
-                    25.0,
-                    theme::text_strong(),
-                );
-                let signed = super::net::signed_in();
-                c.circle(
-                    xx + 47.0,
-                    49.0,
-                    3.0,
-                    if signed {
-                        theme::ONLINE
-                    } else {
-                        theme::text_muted()
-                    },
-                );
-                let status = if signed {
-                    tr("native.account.native", "Native")
-                } else {
-                    tr("native.account.guest", "Guest")
-                };
-                c.text(
-                    font::REGULAR,
-                    10.5,
-                    &status,
-                    xx + 55.0,
-                    42.0,
-                    theme::text_secondary(),
-                );
-            }
+            sx += ICON + ICON_GAP;
         }
         c.pop_alpha();
+
+        // who is playing, small in the corner
+        if w >= 360.0 {
+            c.push_alpha(t0);
+            let (m, ch) = (12.0, 30.0);
+            let nw = c.text_width(font::SEMIBOLD, 11.5, &info.player);
+            let chip = (nw + 54.0).min(196.0);
+            let xx = w - m - chip;
+            c.round(xx, m, chip, ch, 8.0, theme::surface());
+            c.outline(xx, m, chip, ch, 8.0, 1.0, theme::hairline_strong());
+            let skin = avatars::own(&info.player);
+            avatars::draw(c, skin.as_deref(), xx + 6.0, m + 5.0, 20.0, 5.0);
+            let name = c.ellipsize(font::SEMIBOLD, 11.5, &info.player, chip - 54.0);
+            let lh = c.line_height(font::SEMIBOLD, 11.5);
+            c.text(font::SEMIBOLD, 11.5, &name, xx + 32.0, m + (ch - lh) / 2.0, theme::text_strong());
+            let signed = super::net::signed_in();
+            c.circle(xx + chip - 12.0, m + ch / 2.0, 3.0, if signed { theme::ONLINE } else { theme::text_muted() });
+            if ui.hover(c, xx, m, chip, ch) {
+                ui.tip(&if signed {
+                    tr("native.account.signed", "Signed in to Native")
+                } else {
+                    tr("native.account.guest", "Guest")
+                });
+            }
+            c.pop_alpha();
+        }
         action
     }
+}
+
+/// A small menu button: dark glass, a hairline, the label centred; the main action in the accent colour.
+fn small(ui: &mut Ui, c: &mut Canvas, id: &str, rect: [f32; 4], label: &str, primary: bool) -> bool {
+    let [x, y, w, h] = rect;
+    let over = ui.hover(c, x, y, w, h);
+    let hv = ui.anim_on(&format!("{id}#h"), over, 18.0);
+    let pr = ui.anim_on(&format!("{id}#p"), ui.is_pressing(id), 24.0);
+    let (bg, fg) = if primary {
+        let accent = if theme::customized() { theme::accent() } else { 0xFFE7E7E7 };
+        let bg = theme::mix(accent, theme::surface(), pr * 0.18 + hv * 0.08);
+        (bg, theme::on_color(bg))
+    } else {
+        (
+            theme::mix(
+                theme::mix(theme::alpha(theme::surface(), 0.82), theme::panel_hover(), hv),
+                theme::panel_pressed(),
+                pr,
+            ),
+            theme::mix(theme::text(), theme::text_strong(), hv),
+        )
+    };
+    c.round(x, y, w, h, 6.0, bg);
+    if !primary {
+        c.outline(x, y, w, h, 6.0, 1.0, theme::mix(theme::hairline(), theme::border_hover(), hv));
+    }
+    centered(c, rect, label, fg);
+    ui.clicked(c, id, x, y, w, h)
+}
+
+fn centered(c: &mut Canvas, [x, y, w, h]: [f32; 4], label: &str, color: u32) {
+    let text = c.ellipsize(font::SEMIBOLD, 12.0, label, (w - 16.0).max(0.0));
+    let tw = c.text_width(font::SEMIBOLD, 12.0, &text);
+    let lh = c.line_height(font::SEMIBOLD, 12.0);
+    c.text(font::SEMIBOLD, 12.0, &text, x + (w - tw) / 2.0, y + (h - lh) / 2.0, color);
 }
 
 pub(super) fn rise(progress: f32, row: usize) -> f32 {

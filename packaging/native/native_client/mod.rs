@@ -69,7 +69,7 @@ mod voice_audio;
 mod voice_modules;
 mod voice_net;
 mod wardrobe;
-mod world_create;
+mod world_modules;
 mod widgets;
 
 use super::{Game, ItemStack, Screen};
@@ -152,7 +152,6 @@ struct State {
     /// The list as last shown: an open dialog draws over it (the game's dialog screens do not carry the list).
     servers_last: Option<servers_view::ServersInfo>,
     servers_classic: bool,
-    world_create: world_create::WorldCreate,
     /// The chat to open the Relay screen on (from a toast).
     relay_select: Option<String>,
     /// Server address queued to connect once the title screen is reached (Join Friend / Party Warp).
@@ -214,7 +213,6 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
             servers_dialog: servers_dialogs::ServerDialog::default(),
             servers_last: None,
             servers_classic: false,
-            world_create: world_create::WorldCreate::default(),
             relay_select: None,
             pending_connect: None,
             toasts: toasts::Toasts::default(),
@@ -454,6 +452,11 @@ impl Game<'_> {
         } else {
             String::new()
         };
+        // Chunk Borders keeps the game's own view on; Pack Display follows the options' pack list.
+        let in_world = self.player.is_some() && self.title.is_none();
+        let borders = in_world && with_state(|s| s.modules.enabled("chunk-borders"));
+        self.native_chunk_borders(borders);
+        extra_modules::set_packs(&self.settings.resource_packs);
         let (action, copied, pause_action) = with_state(|state| {
             state.theme_sync.tick(&mut state.cfg);
             let g = self.native_view(state);
@@ -842,6 +845,18 @@ impl Game<'_> {
             })
         {
             return true;
+        }
+        // Over a long item tooltip in a game screen, the wheel scrolls the tooltip (Scrollable Tooltips).
+        if let WindowEvent::MouseWheel { delta, .. } = event
+            && self.screen != Screen::Playing
+        {
+            let dy = match delta {
+                MouseScrollDelta::LineDelta(_, y) => f64::from(*y),
+                MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
+            };
+            if world_modules::wheel(dy) {
+                return true;
+            }
         }
         // The wheel turns a module (Zoom) before it turns the hotbar.
         if let WindowEvent::MouseWheel { delta, .. } = event
@@ -1403,14 +1418,7 @@ impl Game<'_> {
 pub(super) fn native_title_active(title: &horizon_client::title::Title) -> bool {
     use horizon_client::title::Mode;
     with_state(|s| {
-        if !matches!(title.mode, Mode::Create { .. }) {
-            s.world_create.closed(matches!(title.mode, Mode::Main | Mode::Select { .. } | Mode::Realms(_)));
-        }
         match &title.mode {
-        Mode::Create { .. } => {
-            s.title_main = false;
-            !s.world_create.classic
-        }
         Mode::Main => {
             s.servers_classic = false;
             s.servers.closed();
@@ -1467,6 +1475,7 @@ pub(super) fn preload_title_world(root: &std::path::Path) {
         avatars::warm_own(&who);
         preview3d::warm(&who);
     }
+    wardrobe::preload_look();
     if !cfg.custom_title || cfg.title_style == "simple" {
         return;
     }
@@ -1587,7 +1596,7 @@ pub(super) fn native_title_frame(
             saves: Some(title.saves.clone()),
             simple_style: state.cfg.title_style == "simple",
         };
-        let overlay = if matches!(title.mode, horizon_client::title::Mode::Create { .. }) { 6 } else if dialog.is_some() { 5 } else if servers.is_some() { 4 } else { state.title_overlay };
+        let overlay = if dialog.is_some() { 5 } else if servers.is_some() { 4 } else { state.title_overlay };
         if dialog.is_none() {
             state.servers_dialog.closed();
         }
@@ -1607,11 +1616,6 @@ pub(super) fn native_title_frame(
         } else {
             state.ui.interactive = reveal.is_none();
             match overlay {
-            6 => {
-                if let Some((submit, draft)) = state.world_create.draw(&mut state.ui, c, &title.mode) {
-                    state.title_pending = Some(title_view::TitleAct::CreateWorld(submit, draft));
-                }
-            }
             5 => {
                 if let Some(list) = state.servers_last.as_ref() {
                     state.servers.draw_behind(&mut state.ui, c, list);
@@ -1978,24 +1982,6 @@ pub(super) fn native_title_apply(title: &mut horizon_client::title::Title, act: 
                 screen.arrow(up, true, (0.0, 0.0), &saves);
             }
             None
-        }
-        TitleAct::CreateWorld(submit, draft) => {
-            use world_create::Submit;
-            match submit {
-                Submit::Cancel => {
-                    title.escape();
-                    None
-                }
-                Submit::Vanilla => {
-                    draft.apply(&mut title.mode);
-                    with_state(|s| s.world_create.classic = true);
-                    None
-                }
-                Submit::Create => {
-                    draft.apply(&mut title.mode);
-                    Some(title.create_or_upload())
-                }
-            }
         }
         TitleAct::ServersClassic => {
             with_state(|s| s.servers_classic = true);

@@ -130,8 +130,11 @@ pub struct Locker {
 
 fn locker() -> &'static Mutex<Locker> {
     static LOCKER: std::sync::OnceLock<Mutex<Locker>> = std::sync::OnceLock::new();
-    LOCKER.get_or_init(|| {
-        Mutex::new(Locker {
+    LOCKER.get_or_init(|| Mutex::new(empty()))
+}
+
+fn empty() -> Locker {
+        Locker {
             state: State::Idle,
             error: None,
             catalog: Vec::new(),
@@ -149,8 +152,7 @@ fn locker() -> &'static Mutex<Locker> {
             skins_loaded_at: None,
             loaded_at: None,
             session_gen: u64::MAX,
-        })
-    })
+        }
 }
 
 /// Clears all per-account cosmetics, capes, dyes and saved skins after switching accounts or signing out.
@@ -267,6 +269,12 @@ fn string_map(o: &Value, key: &str) -> HashMap<String, String> {
 
 /// Reads `/v1/store/me` (or an equip reply) into the locker.
 fn apply(l: &mut Locker, me: &Value) {
+    apply_fields(l, me);
+    save_dyes(&l.dyes);
+    save_look(l);
+}
+
+fn apply_fields(l: &mut Locker, me: &Value) {
     if let Some(hidden) = me.get("ownedHidden").and_then(Value::as_array) {
         for e in hidden.iter().filter(|e| wearable(e)) {
             let item = parse_item(e);
@@ -299,7 +307,111 @@ fn apply(l: &mut Locker, me: &Value) {
         })
         .collect();
     l.dyes = string_map(me, "dyes");
-    save_dyes(&l.dyes);
+}
+
+// ── the look kept on disk, so the title screen shows it before the store answers ──
+
+fn look_file() -> Option<std::path::PathBuf> {
+    super::game_dir().map(|d| d.join(".native").join("look.json"))
+}
+
+/// The Native account a look belongs to: (id, name).
+fn look_owner() -> Option<(Option<String>, Option<String>)> {
+    let a = net::account()?;
+    (a.id.is_some() || a.name.is_some()).then_some((a.id, a.name))
+}
+
+fn item_json(i: &Item) -> Value {
+    let mut o = json!({
+        "id": i.id, "name": i.name, "kind": i.kind, "slot": i.slot,
+        "stillUrl": i.still_url, "modelUrl": i.model_url, "textureUrl": i.texture_url,
+        "dyeUrl": i.dye_url, "stripUrl": i.strip_url, "frames": i.frames, "fps": i.fps,
+        "dyeable": i.dyeable, "dyeDefault": i.dye_default, "dyeColors": i.dye_colors,
+    });
+    if let Some(name) = &i.partner_name {
+        o["partner"] = json!({
+            "name": name,
+            "logoPng": i.partner_logo,
+            "accent": format!("#{:06x}", i.partner_accent & 0xFF_FFFF),
+        });
+    }
+    o
+}
+
+/// Writes what is worn now (only the worn items, not the whole catalogue).
+fn save_look(l: &Locker) {
+    if cfg!(test) {
+        return;
+    }
+    let (Some(file), Some((id, name))) = (look_file(), look_owner()) else { return };
+    let worn: Vec<Value> = l
+        .catalog
+        .iter()
+        .filter(|i| is_worn(l, i))
+        .map(item_json)
+        .collect();
+    let look = json!({
+        "id": id, "name": name, "items": worn,
+        "equipped": l.equipped, "wearing": l.wearing, "sides": l.sides, "dyes": l.dyes,
+    });
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = file.with_extension("json.tmp");
+    if std::fs::write(&tmp, look.to_string()).is_ok() && std::fs::rename(&tmp, &file).is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    *cached() = None;
+}
+
+fn cached() -> MutexGuard<'static, Option<(Value, Locker)>> {
+    static CACHED: Mutex<Option<(Value, Locker)>> = Mutex::new(None);
+    CACHED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The look saved last time, when it belongs to the account signed in now.
+fn saved_look() -> Option<Locker> {
+    if net::ticket().is_none() {
+        return None;
+    }
+    let (id, name) = look_owner()?;
+    let mut slot = cached();
+    if slot.is_none() {
+        let file = look_file()?;
+        if std::fs::metadata(&file).ok()?.len() > 256 * 1024 {
+            return None;
+        }
+        let v: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        let mut l = empty();
+        l.catalog = v.get("items").and_then(Value::as_array).into_iter().flatten()
+            .filter(|e| wearable(e)).map(parse_item).collect();
+        l.owned = l.catalog.iter().map(|i| i.id.clone()).collect();
+        apply_fields(&mut l, &v);
+        l.state = State::Ready;
+        *slot = Some((v, l));
+    }
+    let (v, l) = slot.as_ref()?;
+    let same = match (&id, v.get("id").and_then(Value::as_str)) {
+        (Some(a), Some(b)) => a == b,
+        _ => name.as_deref().zip(v.get("name").and_then(Value::as_str)).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)),
+    };
+    same.then(|| l.clone())
+}
+
+/// What the player wears, for the title screen: the live locker once it has loaded, until then the saved look.
+pub fn look() -> Locker {
+    let l = snapshot();
+    if l.state == State::Ready {
+        return l;
+    }
+    saved_look().unwrap_or(l)
+}
+
+/// Starts decoding the saved look's pictures and models while the game is still loading.
+pub fn preload_look() {
+    if let Some(l) = saved_look() {
+        super::preview3d::preload_equipped(&l);
+    }
 }
 
 fn dyes_file() -> Option<std::path::PathBuf> {

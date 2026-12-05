@@ -47,6 +47,7 @@ impl Modules {
         all.extend(super::voice_modules::all());
         all.extend(super::waypoints_module::all());
         all.extend(super::markers_module::all());
+        all.extend(super::world_modules::all());
         all.extend(super::emotes_module::all(super::uiconfig::UiConfig::load(game_dir.as_deref()).emote_key));
         // The order the Java mod registers them in: it is the order of the menu's grid.
         const ORDER: &[&str] = &[
@@ -55,6 +56,7 @@ impl Modules {
             "critical-colours", "watermark", "nether-coords", "moon-phase", "day-night", "totem-counter", "item-counter", "playtime",
             "reach", "combo", "cooldowns", "stopwatch", "timer", "durability-alert", "block-overlay", "low-fire", "damage-tint", "freelook", "no-hurt-cam", "motion-blur",
             "time-changer", "weather-changer", "voice", "voice-overlay", "now-playing", "discord-rpc", "emotes", "waypoints", "markers",
+            "day-counter", "pack-display", "chunk-borders", "scroll-tooltips",
         ];
         let rank = |id: &str| ORDER.iter().position(|o| *o == id).unwrap_or(ORDER.len());
         all.sort_by_key(|m| rank(m.state.id));

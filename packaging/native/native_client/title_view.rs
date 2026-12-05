@@ -42,7 +42,6 @@ pub enum TitleAct {
     ServerMove { index: usize, up: bool },
     /// The game's own multiplayer screen, until the title shows again.
     ServersClassic,
-    CreateWorld(super::world_create::Submit, super::world_create::Draft),
     /// A Native dialog's answer for the game's Add / Edit server screen (`done` false: cancelled).
     ServerForm { name: String, address: String, packs: Option<bool>, done: bool },
     /// The Direct Connection dialog's answer (`join` false: cancelled).
@@ -622,7 +621,7 @@ impl TitleView {
             scale = scale.min((h - 350.0).max(56.0) / 48.0);
             (h * 0.41).min(208.0)
         };
-        let locker = super::wardrobe::snapshot();
+        let locker = super::wardrobe::look();
         let preview = [cx - 15.0 * scale, feet - 44.0 * scale, 30.0 * scale, 50.0 * scale];
         c.push_alpha(self.appear(ui, 0));
         self.player.set_pitch(PITCH);

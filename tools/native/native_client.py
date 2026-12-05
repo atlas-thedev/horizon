@@ -81,9 +81,6 @@ if sources != CLIENT / 'game':
     text = text.replace(old_click, '    let outcome = title.multiplayer_click(Some(id), 0.0, 0.0, (0.0, 0.0));\n')
     menu.write_text(text, encoding='utf-8')
     patch(CLIENT / 'title.rs', '    pub(crate) fn multiplayer_click(\n', '    pub fn multiplayer_click(\n')
-# Use the host's create flow for local worlds and Realms, including its confirmation and datapack handling.
-patch(CLIENT / 'title.rs', '    fn create_or_upload(&mut self) -> Action {\n',
-      '    pub fn create_or_upload(&mut self) -> Action {\n')
 
 # Native Music decodes songs with symphonia and plays them through cpal; Native Voice adds Opus, WebRTC's audio
 # processing and AES-GCM. The lock file learns the new packages when the build resolves them, so the builds run
@@ -140,6 +137,12 @@ patch(GAME, escape, done)
 patch(GAME, 'fn load_clouds(root: &horizon_assets::resource_source::ResourceSource) -> (u32, u32, Vec<bool>) {\n',
       'fn load_clouds(root: &horizon_assets::resource_source::ResourceSource) -> (u32, u32, Vec<bool>) {\n'
       '    native_client::set_resources(root.clone());\n')
+# Scrollable Tooltips: a stack tooltip taller than the screen is drawn moved up by what the wheel scrolled.
+patch(CLIENT / 'game/blocks/stations/tooltip.rs',
+      '        let (x, y) = tooltip_position(at, screen, (w, h));\n        self.tooltip_box(batch, Some(stack), x, y, w, h);\n',
+      '        let (x, y) = tooltip_position(at, screen, (w, h));\n'
+      '        let y = y - self.native_tooltip_scroll(y, h, screen.1);\n'
+      '        self.tooltip_box(batch, Some(stack), x, y, w, h);\n')
 MENU = CLIENT / 'game/startup_menu.rs'
 TITLE_START = '    pub fn new(options: &Options, pack_error: Option<&str>) -> Result<Self> {\n'
 patch(MENU, TITLE_START,

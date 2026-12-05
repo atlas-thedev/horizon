@@ -10,7 +10,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub fn all() -> Vec<Module> {
-    vec![nether_coords(), moon_phase(), day_night(), totem_counter(), item_counter(), playtime(), reach(), combo(), cooldowns()]
+    vec![
+        nether_coords(), moon_phase(), day_night(), totem_counter(), item_counter(), playtime(), reach(), combo(), cooldowns(),
+        day_counter(), pack_display(),
+    ]
 }
 
 fn with_hud(mut m: Module, f: impl FnOnce(&mut Hud)) -> Module {
@@ -897,5 +900,229 @@ mod tests {
         assert_eq!(span(3_660_000.0), "1h 01m");
         let img = moon(0, 16);
         assert_eq!((img.width, img.height), (16, 16));
+    }
+}
+
+// ── day counter ──────────────────────────────────────────────────────────
+
+/// The in-game day of `day_time` (it keeps counting past 24000), from day 1; none when unknown.
+pub fn day_of(day_time: i64) -> Option<i64> {
+    (day_time >= 0).then(|| day_time / 24000 + 1)
+}
+
+fn day_counter() -> Module {
+    Module::hud(
+        "day-counter",
+        "Day Counter",
+        "How many in-game days this world has lived through.",
+        theme::I_SUN,
+        false,
+        0.0,
+        0.46,
+        vec![Setting::bool("week", "Show the week", false)],
+        Box::new(DayCounter),
+    )
+}
+
+struct DayCounter;
+
+impl Behaviour for DayCounter {
+    fn lines(&mut self, m: &ModuleState, g: &GameView) -> Vec<Line> {
+        let day = if g.sample { Some(142) } else { day_of(day_time(g)) };
+        let mut lines = vec![Line::new("Day", day.map_or_else(|| "?".to_owned(), |d| d.to_string()))];
+        if m.bool("week")
+            && let Some(d) = day
+        {
+            lines.push(Line::new("Week", ((d - 1) / 7 + 1).to_string()));
+        }
+        lines
+    }
+}
+
+// ── pack display ─────────────────────────────────────────────────────────
+
+/// A resource pack as the HUD shows it.
+#[derive(Clone)]
+pub struct PackShown {
+    pub name: String,
+    pub description: String,
+    icon: Option<Arc<Image>>,
+    key: u64,
+}
+
+/// The enabled packs (highest priority first), read again when the options' list changes.
+fn packs() -> &'static Mutex<(Vec<String>, Vec<PackShown>)> {
+    static P: OnceLock<Mutex<(Vec<String>, Vec<PackShown>)>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new((Vec::new(), Vec::new())))
+}
+
+/// From the game, now and then: the options' `resourcePacks` (lowest priority first).
+pub fn set_packs(enabled: &[String]) {
+    let mut p = packs().lock().unwrap_or_else(|e| e.into_inner());
+    if p.0 == enabled {
+        return;
+    }
+    p.0 = enabled.to_vec();
+    let dir = super::game_dir().map(|d| d.join("resourcepacks"));
+    p.1 = enabled.iter().rev().filter_map(|id| read_pack(dir.as_deref(), id)).collect();
+}
+
+fn read_pack(dir: Option<&std::path::Path>, id: &str) -> Option<PackShown> {
+    let file = id.trim_matches('"').strip_prefix("file/")?;
+    let path = dir?.join(file);
+    let read = |name: &str| -> Option<Vec<u8>> {
+        if path.is_dir() {
+            return std::fs::read(path.join(name)).ok();
+        }
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).ok()?).ok()?;
+        let mut entry = zip.by_name(name).ok()?;
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut out).ok()?;
+        Some(out)
+    };
+    let description = read("pack.mcmeta")
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .map(|v| plain_text(&v["pack"]["description"]))
+        .unwrap_or_default();
+    let icon = read("pack.png").and_then(|b| Image::decode(&b));
+    let name = file.strip_suffix(".zip").unwrap_or(file);
+    let key = 0x5041_434B_0000_0000 | (super::status_modules::effect_key(id) & 0xFFFF_FFFF);
+    Some(PackShown { name: strip_formatting(name), description, icon, key })
+}
+
+/// A text component (string, object or array) as plain text on one line.
+pub fn plain_text(v: &serde_json::Value) -> String {
+    fn collect(v: &serde_json::Value, out: &mut String) {
+        match v {
+            serde_json::Value::String(s) => out.push_str(s),
+            serde_json::Value::Array(a) => a.iter().for_each(|x| collect(x, out)),
+            serde_json::Value::Object(o) => {
+                if let Some(t) = o.get("text").and_then(|t| t.as_str()) {
+                    out.push_str(t);
+                }
+                if let Some(extra) = o.get("extra") {
+                    collect(extra, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = String::new();
+    collect(v, &mut out);
+    strip_formatting(&out).replace('\n', " ").trim().to_owned()
+}
+
+/// Without Minecraft's § colour and style codes.
+pub fn strip_formatting(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{a7}' {
+            chars.next();
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn pack_display() -> Module {
+    with_hud(
+        Module::hud(
+            "pack-display",
+            "Pack Display",
+            "Shows the resource packs you are using, with their icons.",
+            theme::I_LAYERS,
+            false,
+            0.0,
+            0.54,
+            vec![
+                Setting::choice("show", "Show", 1, &["Top pack", "All packs"]),
+                Setting::bool("icons", "Show pack icons", true),
+                Setting::bool("description", "Show descriptions", false),
+            ],
+            Box::new(Framed(PackDisplay)),
+        ),
+        |h| {
+            h.drop_setting(LABELS);
+            h.drop_setting(COLOR);
+        },
+    )
+}
+
+struct PackDisplay;
+
+impl Panel for PackDisplay {
+    fn render(&mut self, m: &ModuleState, c: &mut Canvas, g: &GameView, x: f32, y: f32, draw: bool) -> [f32; 2] {
+        let s = scale_of(m);
+        let pad = pad_of(m);
+        let mut list = if g.sample {
+            vec![PackShown { name: "Faithful 32x".into(), description: "The classic look, sharper".into(), icon: None, key: 0 }]
+        } else {
+            packs().lock().unwrap_or_else(|e| e.into_inner()).1.clone()
+        };
+        if list.is_empty() {
+            list.push(PackShown { name: "Default".into(), description: String::new(), icon: None, key: 0 });
+        }
+        let n = if m.choice("show") == 0 { 1 } else { list.len().min(12) };
+        let (fs, fs2, row_gap) = (12.0 * s, 10.0 * s, 4.0 * s);
+        let (lh, lh2) = (c.line_height(font::SEMIBOLD, fs), c.line_height(font::REGULAR, fs2));
+        let (icons_on, desc) = (m.bool("icons"), m.bool("description"));
+        let icon = if !icons_on { 0.0 } else if desc { lh + lh2 + s } else { lh + 2.0 * s };
+        let gap = if icons_on { 7.0 * s } else { 0.0 };
+        let mut tw: f32 = 0.0;
+        for p in &list[..n] {
+            tw = tw.max(c.text_width(font::SEMIBOLD, fs, &p.name));
+            if desc && !p.description.is_empty() {
+                tw = tw.max(c.text_width(font::REGULAR, fs2, &p.description).min(220.0 * s));
+            }
+        }
+        let row_h = icon.max(lh + if desc { lh2 + s } else { 0.0 });
+        let (w, h) = (pad * 2.0 + icon + gap + tw, pad * 2.0 + n as f32 * row_h + n.saturating_sub(1) as f32 * row_gap);
+        if draw {
+            let mut ry = y + pad;
+            for p in &list[..n] {
+                let tx = x + pad + icon + gap;
+                if icons_on {
+                    let iy = ry + (row_h - icon) / 2.0;
+                    match &p.icon {
+                        Some(img) => c.stamp(p.key, img, x + pad, iy, icon, icon, false, 0xFFFFFFFF),
+                        None => {
+                            c.round(x + pad, iy, icon, icon, 3.0 * s, 0x33FFFFFF);
+                            c.icon(theme::I_LAYERS, icon * 0.55, x + pad + icon / 2.0, iy + icon / 2.0, 0xCCFFFFFF);
+                        }
+                    }
+                }
+                let with_desc = desc && !p.description.is_empty();
+                let text_h = lh + if with_desc { lh2 + s } else { 0.0 };
+                let ty = ry + (row_h - text_h) / 2.0;
+                text(m, c, font::SEMIBOLD, fs, &p.name, tx, ty, 0xFFFFFFFF);
+                if with_desc {
+                    let d = c.ellipsize(font::REGULAR, fs2, &p.description, tw);
+                    text(m, c, font::REGULAR, fs2, &d, tx, ty + lh + s, 0xFFB4B8C4);
+                }
+                ry += row_h + row_gap;
+            }
+        }
+        [w, h]
+    }
+}
+
+#[cfg(test)]
+mod world_tests {
+    use super::*;
+
+    #[test]
+    fn days_count_from_one() {
+        assert_eq!(day_of(0), Some(1));
+        assert_eq!(day_of(23_999), Some(1));
+        assert_eq!(day_of(24_000), Some(2));
+        assert_eq!(day_of(-1), None);
+    }
+
+    #[test]
+    fn pack_descriptions_read_as_plain_text() {
+        assert_eq!(plain_text(&serde_json::json!("\u{a7}aSharp \u{a7}land clean")), "Sharp and clean");
+        assert_eq!(plain_text(&serde_json::json!([{"text": "Faithful"}, {"text": " 32x"}])), "Faithful 32x");
     }
 }

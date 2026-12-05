@@ -46,7 +46,7 @@ pub const TAB_WAYPOINTS: usize = 6;
 const CHIPS: [&str; 7] = ["All", "New", "Favorites", "HUD", "Mechanic", "Visual", "Settings"];
 const CHIP_ICONS: [u32; 7] = [theme::I_GRID, theme::I_SPARKLES, theme::I_HEART, theme::I_LAYOUT, theme::I_MOUSE, theme::I_EYE, theme::I_SLIDERS];
 /// Mods new in this version: a NEW badge on their card and the New category.
-const NEW_MODS: [&str; 6] = ["waypoints", "damage-tint", "hitbox-colours", "no-hurt-cam", "voice", "emotes"];
+const NEW_MODS: [&str; 4] = ["day-counter", "pack-display", "chunk-borders", "scroll-tooltips"];
 const NEW_RED: u32 = 0xFFEF4444;
 pub const PANEL_BG: u32 = 0xFF101010;
 pub const CARD: u32 = 0xFF0A0A0A;
