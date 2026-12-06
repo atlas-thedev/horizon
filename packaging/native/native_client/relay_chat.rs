@@ -457,7 +457,7 @@ impl RelayView {
                 let note = gift_lines(c, m, width);
                 let height = gift_height(&note);
                 if visible(cy, height, my0, mh) {
-                    draw_gift(c, title, &note, text_x, cy, width, height);
+                    draw_gift(c, title, &note, m.gift_opened, text_x, cy, width, height);
                 }
                 cy += height + 4.0;
             } else if !auto {
@@ -1334,16 +1334,18 @@ fn gift_height(note: &[String]) -> f32 {
     57.0 + note.len() as f32 * 15.0
 }
 
-fn draw_gift(c: &mut Canvas, title: &str, note: &[String], x: f32, y: f32, w: f32, h: f32) {
-    let fill = theme::mix(theme::panel(), 0xFFB26736, 0.22);
-    let accent = theme::readable_text(0xFFD9955A, fill);
+#[allow(clippy::too_many_arguments)]
+fn draw_gift(c: &mut Canvas, title: &str, note: &[String], opened: bool, x: f32, y: f32, w: f32, h: f32) {
+    let tint = if opened { 0xFF2D8A56 } else { 0xFFB26736 };
+    let fill = theme::mix(theme::panel(), tint, 0.22);
+    let accent = theme::readable_text(if opened { 0xFF5BD48B } else { 0xFFD9955A }, fill);
     c.round(x, y, w, h, 11.0, fill);
     c.outline(x, y, w, h, 11.0, 1.0, theme::alpha(accent, 0.45));
     c.round(x + 12.0, y + 13.0, 30.0, 30.0, 8.0, theme::alpha(accent, 0.22));
     c.round(x + 19.0, y + 24.0, 16.0, 12.0, 2.0, accent);
     c.fill(x + 18.0, y + 22.0, 18.0, 4.0, theme::mix(accent, theme::on_color(fill), 0.25));
     c.fill(x + 26.0, y + 22.0, 2.0, 14.0, fill);
-    c.text(font::MEDIUM, 10.0, "GIFT", x + 53.0, y + 9.0, accent);
+    c.text(font::MEDIUM, 10.0, if opened { "GIFT · OPENED" } else { "GIFT" }, x + 53.0, y + 9.0, accent);
     let title = c.ellipsize(font::SEMIBOLD, 14.0, title, (w - 66.0).max(12.0));
     c.text(font::SEMIBOLD, 14.0, &title, x + 53.0, y + 24.0, theme::on_color(fill));
     for (i, line) in note.iter().enumerate() {

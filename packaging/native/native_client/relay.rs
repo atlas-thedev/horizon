@@ -225,6 +225,8 @@ pub struct Message {
     pub local_key: Option<String>,
     pub gift_title: Option<String>,
     pub gift_note: Option<String>,
+    pub gift_id: Option<String>,
+    pub gift_opened: bool,
     pub reply: Option<Reply>,
     /// Reactions: (user id, emoji).
     pub reactions: Vec<(String, String)>,
@@ -783,6 +785,8 @@ fn parse_message(s: &Shared, m: &Value) -> Message {
         media_name,
         gift_title: gift.and_then(|g| str_of(g, "title")),
         gift_note: gift.and_then(|g| str_of(g, "message")),
+        gift_id: gift.and_then(|g| str_of(g, "id")),
+        gift_opened: gift.is_some_and(|g| bool_of(g, "opened")),
         edited: !deleted && int_of(m, "editedAt") > 0,
         read: bool_of(m, "isRead"),
         ..Message::default()
@@ -2550,7 +2554,7 @@ fn serialize_message(m: &Message) -> Value {
         o["mediaName"] = json!(n);
     }
     if let Some(title) = &m.gift_title {
-        o["gift"] = json!({ "title": title, "message": m.gift_note });
+        o["gift"] = json!({ "id": m.gift_id, "title": title, "message": m.gift_note, "opened": m.gift_opened });
     }
     if m.edited {
         o["edited"] = json!(true);
@@ -2605,6 +2609,8 @@ fn deserialize_message(o: &Value) -> Option<Message> {
         local_key: None,
         gift_title: o.get("gift").and_then(|g| str_of(g, "title")),
         gift_note: o.get("gift").and_then(|g| str_of(g, "message")),
+        gift_id: o.get("gift").and_then(|g| str_of(g, "id")),
+        gift_opened: o.get("gift").is_some_and(|g| bool_of(g, "opened")),
         reply,
         reactions,
         edited: bool_of(o, "edited"),

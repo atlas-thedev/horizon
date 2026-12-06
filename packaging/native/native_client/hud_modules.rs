@@ -327,7 +327,7 @@ fn keystrokes() -> Module {
                 Setting::bool("mouse", "Mouse buttons", true).fixed(),
                 Setting::bool("space", "Space bar", true).fixed(),
                 Setting::bool("cps", "CPS on mouse", true).fixed(),
-                Setting::color("pressed", "Pressed colour", 0xFFFFFFFF),
+                Setting::color("pressed", "Pressed colour", ACTIVE),
             ],
             Box::new(Keystrokes { anim: [0.0; 9], last: None }),
         ),
@@ -360,13 +360,15 @@ impl Keystrokes {
     fn draw_box(m: &ModuleState, c: &mut Canvas, s: f32, x: f32, y: f32, w: f32, h: f32, t: f32) {
         let Some(hud) = m.hud.as_ref() else { return };
         let style = hud.style();
-        let a = if style == STYLE_CARD { hud.opacity() / 100.0 } else { 0.0 };
-        let bg = theme::mix(theme::alpha(0xFF08090C, a), theme::alpha(m.color("pressed"), 0.92), t);
-        c.round(x, y, w, h, 5.0 * s, bg);
         if style == STYLE_CARD {
-            c.outline(x, y, w, h, 5.0 * s, 1.0, theme::alpha(theme::hairline_strong(), a.max(0.3)));
-        } else if style == STYLE_BRACKETS {
-            c.outline(x, y, w, h, 5.0 * s, 1.0, theme::alpha(hud.color(), (0.7 * (1.0 - t)).max(0.35)));
+            let a = hud.opacity() / 100.0;
+            Hud::tile(c, x, y, w, h, s, theme::alpha(TILE, a), a, m.color("pressed"), t);
+            return;
+        }
+        let bg = theme::mix(0x00000000, theme::alpha(m.color("pressed"), 0.92), t);
+        c.round(x, y, w, h, 4.5 * s, bg);
+        if style == STYLE_BRACKETS {
+            c.outline(x, y, w, h, 4.5 * s, 1.0, theme::alpha(hud.color(), (0.7 * (1.0 - t)).max(0.35)));
         }
     }
 

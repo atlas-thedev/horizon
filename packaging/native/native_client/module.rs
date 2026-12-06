@@ -20,6 +20,9 @@ pub fn label(value: &str) -> std::borrow::Cow<'_, str> {
 
 pub const MARGIN: f32 = 6.0;
 pub const STYLE_CARD: usize = 0;
+/// The Card look: a dark keycap tile, and the blue a tile turns when active (a pressed key).
+pub const TILE: u32 = 0xFF2A2B30;
+pub const ACTIVE: u32 = 0xFF0B63CC;
 pub const STYLE_TEXT: usize = 1;
 pub const STYLE_BRACKETS: usize = 2;
 const FONT: f32 = 12.0;
@@ -173,7 +176,7 @@ impl Hud {
                 Setting::num(SCALE, "Size", 1.0, 0.5, 2.5, 0.05, "x"),
                 Setting::choice(STYLE, "Style", STYLE_CARD, &["Card", "Text", "Brackets"]),
                 Setting::color(COLOR, "Colour", 0xFFFFFFFF),
-                Setting::num(OPACITY, "Background", 55.0, 0.0, 100.0, 5.0, "%").fixed(),
+                Setting::num(OPACITY, "Background", 90.0, 0.0, 100.0, 5.0, "%").fixed(),
                 // Not offered: always on.
                 Setting::bool(SHADOW, "Text shadow", true).fixed(),
                 Setting::bool(LABELS, "Show labels", true).fixed(),
@@ -203,7 +206,7 @@ impl Hud {
         self.get(COLOR).map_or(0xFFFFFFFF, Setting::as_color)
     }
     pub fn opacity(&self) -> f32 {
-        self.get(OPACITY).map_or(55.0, Setting::as_f32)
+        self.get(OPACITY).map_or(90.0, Setting::as_f32)
     }
     pub fn shadow(&self) -> bool {
         self.get(SHADOW).is_none_or(Setting::as_bool)
@@ -227,14 +230,38 @@ impl Hud {
         if free <= 0.0 { 0.0 } else { ((p - MARGIN) / free).clamp(0.0, 1.0) }
     }
 
-    /// Glass card behind a module (Card style).
+    /// The tile behind a module (Card style).
     pub fn background(&self, c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, s: f32) {
         let a = self.opacity() / 100.0;
         if a <= 0.01 {
             return;
         }
-        c.round(x, y, w, h, 6.0 * s, theme::alpha(0xFF08090C, a));
-        c.outline(x, y, w, h, 6.0 * s, 1.0, theme::alpha(theme::hairline(), (a * 1.6).min(1.0)));
+        Self::tile(c, x, y, w, h, s, theme::alpha(TILE, a), a, ACTIVE, 0.0);
+    }
+
+    /// A HUD keycap tile: soft drop shadow, body with subtle top sheen, dark outer edge and inner light rim.
+    /// `lit` (0..1) blends it into `active` with a brighter rim, matching Java Mod 2.6.9.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tile(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, s: f32, fill: u32, a: f32, active: u32, lit: f32) {
+        let r = (4.5 * s).min(w.min(h) / 2.0);
+        let k = (a.max(lit) * 1.2).min(1.0);
+        if k <= 0.01 {
+            return;
+        }
+        let fill_a = ((fill >> 24) & 0xFF) as f32 / 255.0;
+        let body = theme::mix(fill, theme::alpha(active, fill_a.max(0.96)), lit);
+        let opaque = body & 0xFF000000;
+        c.shadow(x, y + 1.5 * s, w, h, r, 3.0 * s, theme::alpha(0xFF000000, 0.45 * k));
+        c.round(x, y, w, h, r, theme::mix(body, opaque, 0.08));
+        if w > 4.0 && h > 4.0 {
+            let sheen_h = (h * 0.45).max(1.0);
+            c.round(x + 1.0, y + 1.0, w - 2.0, sheen_h, (r - 1.0).max(0.0), theme::alpha(theme::mix(body, opaque | 0x00FFFFFF, 0.16), 0.35 * k));
+        }
+        c.outline(x, y, w, h, r, 1.0, theme::alpha(0xFF050507, 0.9 * k));
+        if w > 4.0 && h > 4.0 {
+            let rim = theme::mix(0x40FFFFFF, theme::mix(active, 0xFFFFFFFF, 0.42), lit);
+            c.outline(x + 1.0, y + 1.0, w - 2.0, h - 2.0, (r - 1.0).max(0.0), 1.0, theme::alpha(rim, k));
+        }
     }
 
     /// Corner brackets around a module (Brackets style).
